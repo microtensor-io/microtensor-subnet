@@ -1797,7 +1797,7 @@ def miner_mode_scores(runner: MinerModeRunner, record: MinerRecord) -> list[Pool
                 gate_ok=gate,
                 provenance_ok=bool(prov.get("passed")),
                 base=runner.base_slm.get(str(prov.get("declared_base", ""))),
-                min_items=rules.min_items,
+                min_items=rules.minimum(SLM),
                 rules=rules,
                 envelope_ok=envelope_ok,
                 max_tokens=runner.context.max_tokens,
@@ -1806,7 +1806,7 @@ def miner_mode_scores(runner: MinerModeRunner, record: MinerRecord) -> list[Pool
         if problem:
             found[SLM].detail["reason"] = problem
     if outcome.system is not None:
-        found[SYSTEM] = score.system_score(outcome.system, min_items=rules.min_items)
+        found[SYSTEM] = score.system_score(outcome.system, min_items=rules.minimum(SYSTEM))
     zero_unchecked(runner, record, found)
     for pool, reason in record.over_limits.items():
         found[pool] = zero_score(found.get(pool), pool, reason)
