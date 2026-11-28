@@ -2235,7 +2235,10 @@ def miner_mode_weights(
     burn_to = (
         _owner(chain) if score.Rules.from_definition(context.definition).burn_empty_pools else ""
     )
-    weights, burned = pools.combine(standings, burn_to=burn_to)
+    schedule, burn_unpaid = pools.schedule_of(context.definition)
+    weights, burned = pools.combine(
+        standings, schedule=schedule, burn_to=burn_to, burn_unpaid=burn_unpaid
+    )
     if weights and not config.dry_run:
         sent, reason = submit_weights(
             chain,
