@@ -64,10 +64,25 @@ def _looped(evidence: Evidence, params: Mapping[str, Any]) -> float:
     return float(sum(1 for run in runs if loop_reasons(evidence, run, params)))
 
 
+def _headings(evidence: Evidence) -> tuple[str, ...]:
+    return tuple(evidence.tools.get("headings") or compress.HEADINGS)
+
+
 def _headings_rate(evidence: Evidence, params: Mapping[str, Any]) -> float:
-    headings = tuple(evidence.tools.get("headings") or compress.HEADINGS)
+    headings = _headings(evidence)
     runs = evidence.part(params["part"])
     return sum(1 for run in runs if compress.headings_valid(run.output, headings)) / len(runs)
+
+
+def _headings_missed(evidence: Evidence, params: Mapping[str, Any]) -> float:
+    headings = _headings(evidence)
+    runs = evidence.part(params["part"])
+    return float(sum(1 for run in runs if not compress.headings_valid(run.output, headings)))
+
+
+def _lower_bound(values: list[float], z: float) -> float:
+    spread = statistics.stdev(values) if len(values) > 1 else 0.0
+    return statistics.fmean(values) - z * spread / math.sqrt(len(values))
 
 
 def _recall_gain_lb(evidence: Evidence, params: Mapping[str, Any]) -> float:
@@ -75,8 +90,15 @@ def _recall_gain_lb(evidence: Evidence, params: Mapping[str, Any]) -> float:
         recall_of(evidence, mine) - recall_of(evidence, theirs)
         for mine, theirs in evidence.pairs(params["part"])
     ]
-    spread = statistics.stdev(gains) if len(gains) > 1 else 0.0
-    return statistics.fmean(gains) - float(params["z"]) * spread / math.sqrt(len(gains))
+    return _lower_bound(gains, float(params["z"]))
+
+
+def _hallucination_excess_lb(evidence: Evidence, params: Mapping[str, Any]) -> float:
+    excess = [
+        hallucination_of(evidence, mine) - hallucination_of(evidence, theirs)
+        for mine, theirs in evidence.pairs(params["part"])
+    ]
+    return _lower_bound(excess, float(params["z"]))
 
 
 def _hallucination(evidence: Evidence, params: Mapping[str, Any]) -> float:
@@ -115,6 +137,14 @@ HEADINGS_RATE = register(
         grader=compress.GRADER,
     )
 )
+HEADINGS_MISSED = register(
+    Metric(
+        "context_compression.headings_missed",
+        _headings_missed,
+        {"part": PART},
+        grader=compress.GRADER,
+    )
+)
 RECALL_GAIN_LB = register(
     Metric(
         "context_compression.recall_gain_lb",
@@ -129,6 +159,15 @@ HALLUCINATION = register(
         "context_compression.hallucination",
         _hallucination,
         {"part": PART},
+        grader=compress.GRADER,
+    )
+)
+HALLUCINATION_EXCESS_LB = register(
+    Metric(
+        "context_compression.hallucination_excess_lb",
+        _hallucination_excess_lb,
+        {"part": PART, "z": Param("number", default=Z_ONE_SIDED_95)},
+        compares=True,
         grader=compress.GRADER,
     )
 )
