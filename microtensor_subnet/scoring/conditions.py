@@ -304,16 +304,22 @@ def load(definition: Mapping[str, Any]) -> Conditions | None:
     )
 
 
-def _items(results: metrics.Results) -> int:
+def _items(
+    results: metrics.Results, part: Any = None, paired: metrics.Results | None = None
+) -> int:
+    if isinstance(part, str) and part:
+        found = results.ids(part)
+        return len(found & paired.ids(part)) if paired is not None else len(found)
     return len({str(run.item_id) for runs in results.runs.values() for run in runs})
 
 
 def _evaluate(rule: Rule, evidence: metrics.Evidence) -> Check:
     metric = metrics.lookup(rule.metric)
+    part = rule.params.get("part")
     if not rule.baseline:
         measured = round(metric.value(evidence, rule.params), DIGITS)
         reference = round(float(rule.against), DIGITS)
-        items = _items(evidence.subject)
+        items = _items(evidence.subject, part, evidence.baseline if metric.compares else None)
     else:
         baseline = evidence.baseline
         if baseline is None:
@@ -326,7 +332,7 @@ def _evaluate(rule: Rule, evidence: metrics.Evidence) -> Check:
         theirs = metrics.Evidence(baseline.only(keep), tools=evidence.tools)
         measured = round(metric.value(held, rule.params), DIGITS)
         reference = round(metric.value(theirs, rule.params), DIGITS)
-        items = _items(held.subject)
+        items = _items(held.subject, part)
     passed = rule.holds(measured, reference)
     return Check(rule, passed, measured, reference, rule.target(reference), items)
 
