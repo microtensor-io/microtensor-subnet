@@ -18,6 +18,7 @@ HEADINGS: Final[tuple[str, ...]] = (
     "Next step",
 )
 HEADING_MARK: Final[str] = "## "
+HEADING_LINE = re.compile(r"^## (.+?)\s*$", re.MULTILINE)
 EXTENSIONS: Final[str] = (
     "py|pyi|js|ts|tsx|jsx|go|rs|java|rb|c|h|cc|cpp|hpp|toml|cfg|ini|yaml|yml|json|md|rst|txt|sh"
 )
@@ -88,6 +89,7 @@ class Judge:
     max_output_share: float = 0.05
     max_output_tokens: int = 3072
     headings: tuple[str, ...] = HEADINGS
+    encode: Callable[[str], list[int]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +126,14 @@ def repeated_share(units: Sequence[str], size: int = LOOP_SHINGLE) -> float:
 def looped(output: Any) -> bool:
     units = LOOP_UNIT.findall(text_of(output))
     return any(repeated_share(units[-window:]) >= LOOP_SHARE for window in LOOP_WINDOWS)
+
+
+def headings_valid(output: Any, headings: Sequence[str] = HEADINGS) -> bool:
+    text = text_of(output)
+    if [found.strip() for found in HEADING_LINE.findall(text)] != list(headings):
+        return False
+    first = text.find(HEADING_MARK)
+    return first >= 0 and not text[:first].strip()
 
 
 def sections(text: str, headings: Sequence[str] = HEADINGS) -> dict[str, str] | None:

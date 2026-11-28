@@ -14,7 +14,10 @@ KINDS: Final[dict[str, tuple[type, ...]]] = {
     "text": (str,),
     "flag": (bool,),
 }
-PROVIDERS: Final[tuple[str, ...]] = ("microtensor_subnet.scoring.standard",)
+PROVIDERS: Final[tuple[str, ...]] = (
+    "microtensor_subnet.scoring.standard",
+    "microtensor_subnet.validator.compress_metrics",
+)
 
 
 class MetricError(ValueError):
@@ -78,6 +81,13 @@ class Evidence:
     subject: Results
     baseline: Results | None = None
     earlier: tuple[Results, ...] = ()
+    tools: Mapping[str, Any] = field(default_factory=dict)
+
+    def tool(self, name: str) -> Any:
+        found = self.tools.get(name)
+        if found is None:
+            raise MetricError(f"this metric needs the validator's {name}")
+        return found
 
     def part(self, name: str) -> tuple[Any, ...]:
         found = self.subject.part(name)

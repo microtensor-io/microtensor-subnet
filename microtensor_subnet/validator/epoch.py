@@ -719,8 +719,9 @@ def start_miner_mode_probe(
     )
     agent.start(config.slm_ready_seconds)
     tokenizer = str(grading.get("tokenizer") or "")
+    tokenizer_revision = str(grading.get("tokenizer_revision") or "main")
     tokenizer_dir = (
-        collect.download(tokenizer, "main", config.cache_dir)
+        collect.download(tokenizer, tokenizer_revision, config.cache_dir)
         if tokenizer
         else context.reference.slm_dir
     )
@@ -732,6 +733,7 @@ def start_miner_mode_probe(
         max_output_share=float(grading.get("max_output_share") or 0.05),
         max_output_tokens=int(grading.get("max_output_tokens") or 3072),
         headings=tuple(str(h) for h in grading.get("headings") or compress.HEADINGS),
+        encode=probe_judge.token_ids(tokenizer_dir),
     )
     return agent
 
@@ -1733,13 +1735,39 @@ def apply_conditions(runner: MinerModeRunner, record: MinerRecord) -> None:
     submission = submission_results(runner, record)
     if held is None or submission is None or not record.scores:
         return
+    judge = runner.context.judge
+    tools: dict[str, Any] = {"items": transcripts.items_by_id(runner.context)}
+    if judge is not None:
+        tools["headings"] = judge.headings
+        if judge.encode is not None:
+            tools["tokenize"] = judge.encode
     evidence = Evidence(
         subject=submission,
         baseline=baseline_results(runner, record.hotkey),
         earlier=earlier_results(runner, record),
+        tools=tools,
     )
     record.conditions = arena_conditions.evaluate(held, evidence)
     record.scores = arena_conditions.gate(record.scores, record.conditions)
+    if held.rank_metric:
+        record.scores = ranked_scores(held, record.scores, Evidence(submission, tools=tools))
+
+
+def ranked_scores(
+    held: arena_conditions.Conditions, scores: Sequence[PoolScore], evidence: Evidence
+) -> list[PoolScore]:
+    found: list[PoolScore] = []
+    for pool_score in scores:
+        if pool_score.pool != SLM or not pool_score.eligible:
+            found.append(pool_score)
+            continue
+        try:
+            value = held.rank(evidence)
+        except Exception as exc:
+            log.warning("the rank metric failed: %s", exc)
+            value = 0.0
+        found.append(dataclasses.replace(pool_score, score=value if value is not None else 0.0))
+    return found
 
 
 def miner_mode_scores(runner: MinerModeRunner, record: MinerRecord) -> list[PoolScore]:

@@ -13,7 +13,9 @@ from microtensor_subnet.scoring import metrics
 from microtensor_subnet.scoring.pools import POOLS
 
 BASELINE: Final[str] = "baseline"
-KEYS: Final[tuple[str, ...]] = ("baseline", "rules")
+KEYS: Final[tuple[str, ...]] = ("baseline", "rules", "rank")
+REQUIRED_KEYS: Final[tuple[str, ...]] = ("baseline", "rules")
+RANK_KEYS: Final[tuple[str, ...]] = ("metric", "params")
 RULE_KEYS: Final[tuple[str, ...]] = (
     "name",
     "metric",
@@ -121,10 +123,18 @@ class Conditions:
     revision: str
     rules: tuple[Rule, ...]
     digest: str
+    rank_metric: str = ""
+    rank_params: Mapping[str, Any] | None = None
 
     @property
     def baseline(self) -> dict[str, str]:
         return {"model": self.model, "revision": self.revision}
+
+    def rank(self, evidence: metrics.Evidence) -> float | None:
+        if not self.rank_metric:
+            return None
+        value = metrics.lookup(self.rank_metric).value(evidence, self.rank_params or {})
+        return round(min(1.0, max(0.0, value)), DIGITS)
 
     @property
     def needs_baseline(self) -> bool:
@@ -213,7 +223,7 @@ def parse(definition: Mapping[str, Any]) -> Conditions | None:
     if "conditions" not in definition:
         return None
     block = _mapping(definition["conditions"], "conditions")
-    _exact(block, KEYS, "conditions", KEYS)
+    _exact(block, KEYS, "conditions", REQUIRED_KEYS)
     baseline = _mapping(block["baseline"], "conditions.baseline")
     _exact(baseline, ("model", "revision"), "conditions.baseline", ("model", "revision"))
     model, revision = baseline["model"], baseline["revision"]
@@ -230,16 +240,41 @@ def parse(definition: Mapping[str, Any]) -> Conditions | None:
     names = [rule.name for rule in rules]
     if len(set(names)) != len(names):
         raise ConditionError("conditions.rules repeats a name")
-    return Conditions(model=model, revision=revision, rules=rules, digest=digest(block))
+    rank_metric, rank_params = "", None
+    if "rank" in block:
+        rank = _mapping(block["rank"], "conditions.rank")
+        _exact(rank, RANK_KEYS, "conditions.rank", ("metric",))
+        rank_metric = rank["metric"]
+        if not isinstance(rank_metric, str) or not metrics.NAME.match(rank_metric):
+            raise ConditionError("conditions.rank.metric must name a metric from the registry")
+        rank_params = dict(_mapping(rank.get("params") or {}, "conditions.rank.params"))
+    return Conditions(
+        model=model,
+        revision=revision,
+        rules=rules,
+        digest=digest(block),
+        rank_metric=rank_metric,
+        rank_params=rank_params,
+    )
 
 
 def load(definition: Mapping[str, Any]) -> Conditions | None:
     found = parse(definition)
     if found is None:
         return None
-    unknown = metrics.missing(rule.metric for rule in found.rules)
+    named = [rule.metric for rule in found.rules]
+    unknown = metrics.missing([*named, found.rank_metric] if found.rank_metric else named)
     if unknown:
         raise NeedsUpdate(unknown)
+    rank_params: Mapping[str, Any] | None = None
+    if found.rank_metric:
+        ranked = metrics.lookup(found.rank_metric)
+        if ranked.compares:
+            raise ConditionError("conditions.rank must name a metric of the submission alone")
+        try:
+            rank_params = ranked.checked(found.rank_params)
+        except metrics.MetricError as exc:
+            raise ConditionError(f"conditions.rank: {exc}") from exc
     rules = []
     for rule in found.rules:
         metric = metrics.lookup(rule.metric)
@@ -264,7 +299,9 @@ def load(definition: Mapping[str, Any]) -> Conditions | None:
                 rule.pools,
             )
         )
-    return Conditions(found.model, found.revision, tuple(rules), found.digest)
+    return Conditions(
+        found.model, found.revision, tuple(rules), found.digest, found.rank_metric, rank_params
+    )
 
 
 def _items(results: metrics.Results) -> int:
@@ -285,8 +322,8 @@ def _evaluate(rule: Rule, evidence: metrics.Evidence) -> Check:
         keep = {part: submission.ids(part) & baseline.ids(part) for part in submission.runs}
         if not any(keep.values()):
             return Check(rule, False, reason="no items in common with the baseline")
-        held = metrics.Evidence(submission.only(keep), None, evidence.earlier)
-        theirs = metrics.Evidence(baseline.only(keep))
+        held = metrics.Evidence(submission.only(keep), None, evidence.earlier, evidence.tools)
+        theirs = metrics.Evidence(baseline.only(keep), tools=evidence.tools)
         measured = round(metric.value(held, rule.params), DIGITS)
         reference = round(metric.value(theirs, rule.params), DIGITS)
         items = _items(held.subject)

@@ -43,6 +43,24 @@ WILSON_LOWER_BOUND = register(
         {"part": PART, "z": Param("number", default=Z_ONE_SIDED_95)},
     )
 )
+
+
+def _copy_overlap(evidence: Evidence, params: Mapping[str, Any]) -> float:
+    mine = evidence.subject
+    others = [*([evidence.baseline] if evidence.baseline is not None else []), *evidence.earlier]
+    if any(o.weights_sha256 and o.weights_sha256 == mine.weights_sha256 for o in others):
+        return 1.0
+    outputs = {str(run.item_id): run.output for run in mine.part(params["part"])}
+    best = 0.0
+    for other in others:
+        shared = [run for run in other.part(params["part"]) if str(run.item_id) in outputs]
+        if shared:
+            same = sum(1 for run in shared if run.output == outputs[str(run.item_id)])
+            best = max(best, same / len(shared))
+    return best
+
+
+COPY_OVERLAP = register(Metric("copy_overlap", _copy_overlap, {"part": PART}, compares=True))
 P95_LATENCY_MS = register(
     Metric(
         "p95_latency_ms",

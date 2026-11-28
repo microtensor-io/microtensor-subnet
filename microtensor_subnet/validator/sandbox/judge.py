@@ -276,6 +276,13 @@ class ProbeAgent:
             return list(pool.map(lambda question: self._ask(summary, question), questions))
 
 
+def token_ids(model_dir: Path) -> Callable[[str], list[int]]:
+    from tokenizers import Tokenizer
+
+    tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
+    return lambda text: list(tokenizer.encode(text, add_special_tokens=False).ids)
+
+
 def token_counter(model_dir: Path) -> Callable[[str], int]:
     from tokenizers import Tokenizer
 
