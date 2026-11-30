@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 SLM: Final[str] = "slm"
 HARNESS: Final[str] = "harness"
@@ -27,12 +27,29 @@ class Standing:
     commit_block: int
 
 
-def payout_schedule(eligible: int, schedule: Sequence[float] = RANK_PAYOUT) -> tuple[float, ...]:
+def payout_schedule(
+    eligible: int, schedule: Sequence[float] = RANK_PAYOUT, *, burn_unpaid: bool = False
+) -> tuple[float, ...]:
     paid = list(schedule[: max(0, eligible)])
-    total = math.fsum(paid)
+    total = math.fsum(schedule if burn_unpaid else paid)
     if not paid or total <= 0:
         return ()
     return tuple(share / total for share in paid)
+
+
+def schedule_of(definition: Mapping[str, Any] | None) -> tuple[tuple[float, ...], bool]:
+    block = (definition or {}).get("scoring")
+    scoring: Mapping[str, Any] = block if isinstance(block, Mapping) else {}
+    raw = scoring.get("rank_payout")
+    schedule = RANK_PAYOUT
+    if isinstance(raw, list) and raw and all(_positive(value) for value in raw):
+        total = math.fsum(float(value) for value in raw)
+        schedule = tuple(float(value) / total for value in raw)
+    return schedule, scoring.get("unpaid_ranks") == "burn"
+
+
+def _positive(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int | float) and value > 0
 
 
 def rank(standings: Sequence[Standing]) -> list[Standing]:
@@ -41,10 +58,13 @@ def rank(standings: Sequence[Standing]) -> list[Standing]:
 
 
 def pool_payout(
-    standings: Sequence[Standing], schedule: Sequence[float] = RANK_PAYOUT
+    standings: Sequence[Standing],
+    schedule: Sequence[float] = RANK_PAYOUT,
+    *,
+    burn_unpaid: bool = False,
 ) -> dict[str, float]:
     ordered = rank(standings)[: len(schedule)]
-    shares = payout_schedule(len(ordered), schedule)
+    shares = payout_schedule(len(ordered), schedule, burn_unpaid=burn_unpaid)
     return {standing.hotkey: share for standing, share in zip(ordered, shares, strict=True)}
 
 
@@ -54,16 +74,17 @@ def combine(
     schedule: Sequence[float] = RANK_PAYOUT,
     *,
     burn_to: str = "",
+    burn_unpaid: bool = False,
 ) -> tuple[dict[str, float], dict[str, float]]:
     weights: dict[str, float] = {}
     burned: dict[str, float] = {}
     for pool, share in shares.items():
-        paid = pool_payout(pools.get(pool, ()), schedule)
-        if not paid:
-            burned[pool] = share
+        paid = pool_payout(pools.get(pool, ()), schedule, burn_unpaid=burn_unpaid)
+        unpaid = share * (1.0 - math.fsum(paid.values())) if paid else share
+        if unpaid > 10.0**-DIGITS:
+            burned[pool] = round(unpaid, DIGITS)
             if burn_to:
-                weights[burn_to] = weights.get(burn_to, 0.0) + share
-            continue
+                weights[burn_to] = weights.get(burn_to, 0.0) + unpaid
         for hotkey, fraction in paid.items():
             weights[hotkey] = weights.get(hotkey, 0.0) + share * fraction
     total = math.fsum(weights.values())

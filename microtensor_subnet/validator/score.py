@@ -54,6 +54,10 @@ class Rules:
     cap: float | None = 1.0
     burn_empty_pools: bool = False
     min_items: int = MIN_ITEMS
+    pool_min_items: Mapping[str, int] = field(default_factory=dict)
+
+    def minimum(self, pool: str) -> int:
+        return int(self.pool_min_items.get(pool, self.min_items))
 
     @classmethod
     def from_definition(cls, definition: Mapping[str, Any]) -> Rules:
@@ -67,6 +71,8 @@ class Rules:
             if key in WEIGHT_KEYS:
                 weights[WEIGHT_KEYS[key]] = float(value)
         applies = edge.get("applies", True) is not False
+        minimum = block.get("min_items")
+        per_pool = {str(k): int(v) for k, v in _mapping(minimum).items()}
         return cls(
             wilson_z=float(block.get("wilson_z") or Z_ONE_SIDED_95),
             twin_tolerance=float(twin.get("tolerance", TWIN_TOLERANCE)),
@@ -82,7 +88,8 @@ class Rules:
             if "cap" in block
             else 1.0,
             burn_empty_pools=block.get("empty_pools") == "burn",
-            min_items=int(block.get("min_items") or MIN_ITEMS),
+            min_items=MIN_ITEMS if per_pool or not minimum else int(minimum),
+            pool_min_items=per_pool,
         )
 
 
