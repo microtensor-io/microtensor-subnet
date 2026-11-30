@@ -1,6 +1,6 @@
 services:
   operator:
-    image: ${MT_AGENT_IMAGE:-ghcr.io/microtensor-io/validator@sha256:42a8f5575378fab7f40dd5c5137ad2734a50623ba077862e7669e256bc2d1ec4}
+    image: ${MT_AGENT_IMAGE:-ghcr.io/microtensor-io/validator@sha256:940d8f1ad0e7ded887afee47da2d00bf7b263845ae1c0b9a9f2444ebcff9316d}
     container_name: microtensor-operator
     restart: unless-stopped
     stop_grace_period: 10m
@@ -13,7 +13,7 @@ services:
       MT_WALLET_HOTKEY: "${MT_WALLET_HOTKEY:?set the hotkey name}"
       MT_WALLET_PATH: /wallets
       MT_HOME: /var/lib/microtensor
-      MT_GATEWAY_IMAGE: "${MT_AGENT_IMAGE:-ghcr.io/microtensor-io/validator@sha256:42a8f5575378fab7f40dd5c5137ad2734a50623ba077862e7669e256bc2d1ec4}"
+      MT_GATEWAY_IMAGE: "${MT_AGENT_IMAGE:-ghcr.io/microtensor-io/validator@sha256:940d8f1ad0e7ded887afee47da2d00bf7b263845ae1c0b9a9f2444ebcff9316d}"
       HF_HOME: /var/lib/microtensor/cache/hf
       HF_TOKEN: "${HF_TOKEN:-}"
       MT_SGLANG_IMAGE: "${MT_SGLANG_IMAGE:-}"
