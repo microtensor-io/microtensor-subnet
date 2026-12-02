@@ -10,9 +10,10 @@ services:
     environment:
       MT_NETUID: "${MT_NETUID:-129}"
       MT_NETWORK: "${MT_NETWORK:-finney}"
-      MT_WALLET_NAME: "${MT_WALLET_NAME:?set the coldkey wallet name}"
-      MT_WALLET_HOTKEY: "${MT_WALLET_HOTKEY:?set the hotkey name}"
+      MT_WALLET_NAME: "${MT_WALLET_NAME:-}"
+      MT_WALLET_HOTKEY: "${MT_WALLET_HOTKEY:-}"
       MT_WALLET_PATH: /wallets
+      MT_MINER_HOTKEY: "${MT_MINER_HOTKEY:-}"
       MT_HOME: /var/lib/microtensor
       MT_SERVER_URL: "${MT_SERVER_URL:-https://api.microtensor.cloud}"
       MT_RELAY_URL: "${MT_RELAY_URL:-https://api.microtensor.cloud}"

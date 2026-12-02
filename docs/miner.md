@@ -134,6 +134,43 @@ docker compose -f deploy/docker-compose.miner.yml run --rm miner miner upload \
   --transcript /var/lib/microtensor/work/ctx_compress/<n>/transcript.json
 ```
 
+## Running without your hotkey on the GPU machine
+
+The GPU machine does not need your hotkey. Only two steps use it, the relay token before the run and the signature after it, and both run where your hotkey is.
+
+1. Where your hotkey is, save a relay token for the open epoch:
+
+   ```bash
+   mt miner token --arena ctx_compress --home ./mt
+   ```
+
+   It writes `./mt/keys/relay.token`. The token works for this arena and epoch only and spends only your relay allowance. Fetching another token, or starting a run with your wallet, cancels it, so fetch one token per run.
+
+2. On the GPU machine, put the token under the run's home and start the job with your hotkey address in place of a wallet:
+
+   ```bash
+   sudo install -d -o 10001 -g 10001 -m 700 /var/lib/microtensor/keys
+   sudo install -o 10001 -g 10001 -m 600 relay.token /var/lib/microtensor/keys/relay.token
+   export DOCKER_GID=$(stat -c %g /var/run/docker.sock) MT_ARENA=ctx_compress MT_MINER_HOTKEY=<ss58 address>
+   docker compose -f deploy/docker-compose.miner.yml up
+   ```
+
+   or from a checkout:
+
+   ```bash
+   mt miner run --arena ctx_compress --epoch <n> --home /var/lib/microtensor --hotkey <ss58 address>
+   ```
+
+   The run is the same as one with a wallet, except that it posts no progress and stops before the upload, leaving an unsigned `transcript.json` in the work folder. Without a token it stops before downloading your model. If the relay refuses the token during the system items, the job stops and keeps its finished rows; copy a fresh token over and run the same command to continue.
+
+3. Check the unsigned transcript with `mt miner replay` if you like, copy it to where your hotkey is, and send it:
+
+   ```bash
+   mt miner upload --arena ctx_compress --epoch <n> --transcript ./transcript.json
+   ```
+
+   The upload signs the transcript, saves the signed copy in place and sends it. It is the same file a run with your wallet would have sent, and it counts toward the same 3 uploads.
+
 ## Determinism rules for artifact code
 
 Validators replay your `main.py` on CPU and answer every call from your transcript. Requests must match exactly, in order. Code that breaks a rule fails replay and scores zero for the epoch.

@@ -1299,11 +1299,29 @@ def relay_token(client: ServerClient, arena_id: str) -> dict[str, Any]:
             time.sleep(retry_pause(attempt))
 
 
-def open_relay(client: ServerClient, config: RunnerConfig) -> tuple[TicketDesk | None, int]:
-    saved = config.home / "keys" / "relay.token"
+def relay_token_path(home: Path) -> Path:
+    return home / "keys" / "relay.token"
+
+
+def save_relay_token(path: Path, secret: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    saving = path.with_name(path.name + ".part")
+    saving.unlink(missing_ok=True)
+    descriptor = os.open(saving, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(secret + "\n")
+    os.replace(saving, path)
+
+
+def open_relay(
+    client: ServerClient, config: RunnerConfig, *, keyless: bool = False
+) -> tuple[TicketDesk | None, int]:
+    saved = relay_token_path(config.home)
     try:
-        if config.for_miner and saved.is_file():
+        if (config.for_miner or keyless) and saved.is_file():
             token = {"token": saved.read_text(encoding="utf-8").strip()}
+        elif keyless:
+            return None, 0
         elif config.for_miner:
             token = client.relay_token()
         else:
@@ -1373,12 +1391,19 @@ def send_transcript(
     return receipt
 
 
-def upload_saved(path: Path, arena_id: str, epoch_index: int, *, client: ServerClient) -> Upload:
+def upload_saved(
+    path: Path, arena_id: str, epoch_index: int, *, client: ServerClient, wallet: Any = None
+) -> Upload:
     found = load_transcript(path)
     if str(found.get("arena_id")) != arena_id or str(found.get("epoch")) != str(epoch_index):
         raise RunnerError(f"{path} is for {found.get('arena_id')} epoch {found.get('epoch')}")
     if str(found.get("miner_hotkey")) != client.hotkey:
         raise RunnerError(f"{path} belongs to {found.get('miner_hotkey')}, not this hotkey")
+    if wallet is not None and not found.get(transcript.SIGNATURE_KEY):
+        found = transcript.sign(found, wallet)
+        saving = path.with_name(path.name + ".part")
+        saving.write_bytes(transcript.encode(found))
+        os.replace(saving, path)
     if not transcript.verify_signature(found):
         raise RunnerError(f"{path} is not signed by {client.hotkey}")
     receipt = send_transcript(client, arena_id, epoch_index, found, path)
@@ -1404,9 +1429,11 @@ def signed_again(path: Path, body: Mapping[str, Any], wallet: Any) -> dict[str, 
     if (
         held
         and transcript.canonical_equal(transcript.unsigned(held), transcript.unsigned(body))
-        and transcript.verify_signature(held)
+        and (wallet is None or transcript.verify_signature(held))
     ):
         return held
+    if wallet is None:
+        return transcript.unsigned(body)
     return transcript.sign(body, wallet)
 
 
@@ -1418,6 +1445,7 @@ def run(
     config: RunnerConfig, *, client: ServerClient, wallet: Any, docker: Docker | None = None
 ) -> Upload:
     hotkey = config.for_miner or client.hotkey
+    keyless = wallet is None
     engine = docker or Docker()
     definition = load_definition(client, config.arena_id)
     images = Images.of(definition)
@@ -1431,8 +1459,21 @@ def run(
     engine.sweep()
     config.work_dir.mkdir(parents=True, exist_ok=True)
     inputs = fetch_inputs(client, config, key, definition)
+    token_path = relay_token_path(config.home)
+    if (
+        keyless
+        and not config.dry_run
+        and inputs.pool(SYSTEM, config.item_limit)
+        and not token_path.is_file()
+    ):
+        raise RunnerError(
+            f"no relay token at {token_path}; fetch one with mt miner token --arena "
+            f"{config.arena_id} where the hotkey is and copy it there"
+        )
     miner = fetch_miner(client, config, definition, entry)
-    desk, allowance = (None, 0) if config.dry_run else open_relay(client, config)
+    desk, allowance = (
+        (None, 0) if config.dry_run else open_relay(client, config, keyless=keyless)
+    )
     allowance = (
         relay_allowance_of(definition)
         if config.for_miner
@@ -1456,7 +1497,11 @@ def run(
         desk=desk,
         allowance_micros=allowance,
         progress=Progress(
-            None if config.dry_run else client, config.arena_id, config.epoch_index, hotkey, 0
+            None if config.dry_run or keyless else client,
+            config.arena_id,
+            config.epoch_index,
+            hotkey,
+            0,
         ),
         journal=Journal.opened(
             config.work_dir / (DRY_JOURNAL_FILE if config.dry_run else JOURNAL_FILE),
@@ -1482,7 +1527,7 @@ def run(
     saving.write_bytes(transcript.encode(signed))
     os.replace(saving, path)
     receipt: dict[str, Any] = {}
-    if not config.dry_run:
+    if not config.dry_run and not keyless:
         receipt = send_transcript(client, config.arena_id, config.epoch_index, signed, path)
         session.progress.uploaded()
     return Upload(transcript_sha256=sha, path=path, receipt=receipt, items=len(session.entries))
