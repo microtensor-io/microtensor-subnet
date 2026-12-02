@@ -56,6 +56,13 @@ def signing_bytes(method: str, path: str, timestamp: str, body: bytes) -> bytes:
     return b"\n".join([method.upper().encode(), path.encode(), timestamp.encode(), body])
 
 
+def _refused(sha256: str, response: httpx.Response) -> ServerError:
+    detail = response.read().decode("utf-8", "replace")[:300]
+    return ServerError(
+        f"mirror blob {sha256} answered {response.status_code}: {detail}", response.status_code
+    )
+
+
 @dataclass(slots=True)
 class ServerClient:
     base_url: str
@@ -64,18 +71,24 @@ class ServerClient:
     timeout: float = TIMEOUT_SECONDS
     for_miner: str = ""
 
+    def _identity(self, method: str, path: str, body: bytes = b"") -> dict[str, str]:
+        if self.wallet is None:
+            return {}
+        stamp = f"{time.time():.0f}"
+        return {
+            HOTKEY_HEADER: self.hotkey,
+            TIMESTAMP_HEADER: stamp,
+            SIGNATURE_HEADER: sign_bytes(self.wallet, signing_bytes(method, path, stamp, body)),
+        }
+
     def _headers(
         self, method: str, path: str, body: bytes, content_type: str = "application/json"
     ) -> dict[str, str]:
-        stamp = f"{time.time():.0f}"
-        headers = {"accept": "application/json", "content-type": content_type}
-        if self.wallet is not None:
-            headers[HOTKEY_HEADER] = self.hotkey
-            headers[TIMESTAMP_HEADER] = stamp
-            headers[SIGNATURE_HEADER] = sign_bytes(
-                self.wallet, signing_bytes(method, path, stamp, body)
-            )
-        return headers
+        return {
+            "accept": "application/json",
+            "content-type": content_type,
+            **self._identity(method, path, body),
+        }
 
     def _send(
         self,
@@ -240,7 +253,9 @@ class ServerClient:
         return [dict(r) for r in rows or [] if isinstance(r, dict)]
 
     def uploads(self, arena_id: str, index: int) -> list[dict[str, Any]]:
-        found = self._request("GET", f"/v2/arenas/{arena_id}/epochs/{index}/transcripts")
+        found = self._request(
+            "GET", f"/v2/arenas/{arena_id}/epochs/{index}/transcripts", signed=True
+        )
         rows = found.get("transcripts") if isinstance(found, dict) else None
         return [dict(r) for r in rows or [] if isinstance(r, dict) and r.get("hotkey")]
 
@@ -269,10 +284,16 @@ class ServerClient:
                     timeout=BLOB_TIMEOUT_SECONDS,
                     follow_redirects=True,
                 ) as http,
-                http.stream("GET", f"/v2/mirror/{sha256}") as response,
+                http.stream(
+                    "GET",
+                    f"/v2/mirror/{sha256}",
+                    headers=self._identity("GET", f"/v2/mirror/{sha256}"),
+                ) as response,
             ):
                 if response.status_code == 404:
                     raise ServerError(f"the mirror holds no blob {sha256}")
+                if response.status_code in (401, 403):
+                    raise _refused(sha256, response)
                 if response.status_code != 200:
                     raise ServerError(f"mirror blob {sha256} answered {response.status_code}")
                 for chunk in response.iter_bytes(CHUNK_BYTES):
@@ -291,7 +312,7 @@ class ServerClient:
 
     def _fetch_part(self, sha256: str, partial: Path) -> None:
         offset = _size_of(partial)
-        headers = {"accept-encoding": "identity"}
+        headers = {"accept-encoding": "identity", **self._identity("GET", f"/v2/mirror/{sha256}")}
         if offset:
             headers["range"] = f"bytes={offset}-"
         try:
@@ -309,6 +330,8 @@ class ServerClient:
                     raise ServerError(f"the mirror holds no blob {sha256}")
                 if status == 416:
                     return
+                if status in (401, 403):
+                    raise _refused(sha256, response)
                 if status == 429 or status >= 500:
                     raise MirrorDropped(f"mirror blob {sha256} answered {status}")
                 if status not in (200, 206):
