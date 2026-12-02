@@ -57,9 +57,25 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         default=os.environ.get("MT_FOR_MINER", ""),
         help="run and upload for this hotkey, signing with a stand in key the arena names",
     )
+    run.add_argument(
+        "--hotkey",
+        default=os.environ.get("MT_MINER_HOTKEY", ""),
+        help="run for this hotkey address with no wallet; mt miner upload signs and sends it",
+    )
     run.set_defaults(handler=_run)
 
-    upload = inner.add_parser("upload", help="send a finished transcript without running again")
+    token = inner.add_parser(
+        "token", help="save your relay token for a run on a machine without your hotkey"
+    )
+    token.add_argument("--arena", required=True)
+    token.add_argument("--server", default=os.environ.get("MT_SERVER_URL", PUBLIC_SERVER_URL))
+    add_chain_arguments(token)
+    add_common_arguments(token)
+    token.set_defaults(handler=_token)
+
+    upload = inner.add_parser(
+        "upload", help="sign if needed and send a finished transcript without running again"
+    )
     upload.add_argument("--arena", required=True)
     upload.add_argument("--epoch", type=int, required=True)
     upload.add_argument("--transcript", type=Path, required=True)
@@ -182,14 +198,42 @@ def _stop_on_sigterm() -> None:
     signal.signal(signal.SIGTERM, stop)
 
 
-def _print_receipt(upload: runner.Upload) -> None:
+def _print_receipt(upload: runner.Upload, unsent: str = "") -> None:
     print(f"transcript  {upload.transcript_sha256}")
     print(f"saved       {upload.path}")
     if upload.receipt:
         print(f"received    {upload.receipt.get('received_at', '')}")
         print(f"receipt     {upload.receipt.get('receipt_sig', '')}")
+    elif unsent:
+        print("upload      not sent; this run holds no hotkey to sign it")
+        print(f"next        {unsent}")
     else:
         print("upload      skipped (dry run)")
+
+
+def _token(args: argparse.Namespace) -> int:
+    config = chain_config(args)
+    wallet = open_wallet(config)
+    hotkey = hotkey_address(wallet)
+    server = ServerClient(args.server, hotkey, wallet)
+    try:
+        found = server.miner_relay_token(args.arena)
+    except ServerError as exc:
+        return fail(str(exc))
+    secret = str(found.get("token") or "")
+    if not secret:
+        return fail(f"the server issued no relay token for {hotkey} in {args.arena}")
+    path = runner.relay_token_path(Path(args.home))
+    try:
+        runner.save_relay_token(path, secret)
+    except OSError as exc:
+        return fail(str(exc))
+    print(f"hotkey      {hotkey}")
+    print(f"epoch       {found.get('epoch_index', '')}")
+    print(f"allowance   {found.get('allowance_micros', '')} micros")
+    print(f"saved       {path}")
+    print("copy it to keys/relay.token under the run's --home; a newer token replaces this one")
+    return 0
 
 
 def _upload(args: argparse.Namespace) -> int:
@@ -200,7 +244,7 @@ def _upload(args: argparse.Namespace) -> int:
     server = ServerClient(args.server, hotkey, wallet)
     try:
         upload = runner.upload_saved(
-            Path(args.transcript), args.arena, int(args.epoch), client=server
+            Path(args.transcript), args.arena, int(args.epoch), client=server, wallet=wallet
         )
     except (runner.RunnerError, ServerError, OSError, ValueError) as exc:
         return fail(str(exc))
@@ -212,8 +256,11 @@ def _upload(args: argparse.Namespace) -> int:
 
 def _run(args: argparse.Namespace) -> int:
     config = chain_config(args)
-    wallet = open_wallet(config)
-    hotkey = hotkey_address(wallet)
+    keyless = str(args.hotkey or "").strip()
+    if keyless and args.for_miner:
+        return fail("--hotkey runs with no wallet, so it cannot sign for --for-miner")
+    wallet = None if keyless else open_wallet(config)
+    hotkey = keyless or hotkey_address(wallet)
     _show_logs()
     _stop_on_sigterm()
     target = str(args.for_miner or "")
@@ -225,9 +272,15 @@ def _run(args: argparse.Namespace) -> int:
         upload = runner.run(settings, client=server, wallet=wallet)
     except (runner.RunnerError, ServerError, DockerError, SandboxError, OSError) as exc:
         return fail(str(exc))
+    unsent = (
+        ""
+        if args.dry_run or not keyless
+        else f"mt miner upload --arena {args.arena} --epoch {epoch_index} "
+        f"--transcript {upload.path}, where the hotkey is"
+    )
     print(f"epoch       {epoch_index}")
     print(f"items       {upload.items}")
-    _print_receipt(upload)
+    _print_receipt(upload, unsent)
     return 0
 
 
