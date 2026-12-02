@@ -34,7 +34,7 @@ btcli subnet register --netuid 129 --subtensor.network finney --wallet.name <col
 
 Ask the team to grant your hotkey access first, and send the public IP addresses or ranges your validator connects from. The server takes an X25519 key only from a hotkey it has granted, so a key registered before the grant is refused with `this hotkey is not a permitted validator`.
 
-Miner transcripts are not public. The server sends them only to a granted hotkey that signs its request and connects from one of its registered addresses, and only once uploads close. A request from any other address is refused with `this source address is not registered for this validator` and names the address the server saw; send that address to the team. If your validator's public address changes, send the new one before the next close.
+Miner transcripts are not public. The server sends them only to a granted hotkey that signs its request and connects from one of its registered addresses, and only once uploads close. A request from any other address is refused with `this source address is not registered for this validator`, and the validator skips the epoch and tries again at its next poll instead of failing every miner. If your validator's public address changes, send the new one before the next close.
 
 The validator runs as uid 10001, and bittensor writes your hotkey readable only by you. Copy only the hotkey and `coldkeypub.txt` to a folder owned by uid 10001. Your coldkey stays out of it, because the validator signs with the hotkey alone:
 

@@ -52,13 +52,17 @@ class MirrorDropped(ServerError):
     pass
 
 
+class AccessRefused(ServerError):
+    pass
+
+
 def signing_bytes(method: str, path: str, timestamp: str, body: bytes) -> bytes:
     return b"\n".join([method.upper().encode(), path.encode(), timestamp.encode(), body])
 
 
-def _refused(sha256: str, response: httpx.Response) -> ServerError:
+def _refused(sha256: str, response: httpx.Response) -> AccessRefused:
     detail = response.read().decode("utf-8", "replace")[:300]
-    return ServerError(
+    return AccessRefused(
         f"mirror blob {sha256} answered {response.status_code}: {detail}", response.status_code
     )
 
