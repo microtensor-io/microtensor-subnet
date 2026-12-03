@@ -59,6 +59,7 @@ from microtensor_subnet.validator.epoch import (
     kept_rounds,
     miner_mode_definition,
     refresh_weights,
+    release_approved,
     round_name,
     run_miner_mode_epoch,
     state_dir,
@@ -755,6 +756,8 @@ def _poll(
         log.info("block %d: the server lists no live arena on %s", block, config.network)
     for arena_id in arena_ids:
         _poll_arena(args, config, client, server, wallet, state, arena_id, block)
+    if not args.dry_run:
+        release_approved(client, server, state, hotkey_address(wallet))
     end_round_burn(client, server, state)
 
 

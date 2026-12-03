@@ -176,6 +176,12 @@ class ServerClient:
         found = self._request("GET", f"/v2/arenas/{arena_id}/epochs/{index}")
         return dict(found) if found else None
 
+    def results_approval(self, arena_id: str, index: int, hotkey: str) -> dict[str, Any] | None:
+        found = self._request(
+            "GET", f"/v2/arenas/{arena_id}/epochs/{index}/results/approval/{hotkey}"
+        )
+        return dict(found) if found else None
+
     def document(self, arena_id: str, index: int, kind: str) -> dict[str, Any] | None:
         found = self._request("GET", f"/v2/arenas/{arena_id}/epochs/{index}/documents/{kind}")
         return dict(found) if found else None
