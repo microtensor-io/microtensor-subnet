@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 
 from microtensor_subnet.core.items import Item
 from microtensor_subnet.scoring.stats import percentile
+from microtensor_subnet.validator.client import AccessRefused
 from microtensor_subnet.validator.context import SLM, SYSTEM, EpochContext
 from microtensor_subnet.validator.results import (
     ArtifactOutcome,
@@ -95,6 +96,8 @@ def fetch(client: Any, sha256: str, into: Path) -> dict[str, Any]:
     try:
         path = Path(client_method(client, "mirror_file")(sha256, target))
         raw = path.read_bytes()
+    except AccessRefused:
+        raise
     except Exception as exc:
         raise TranscriptError(f"transcript {sha256[:12]} could not be fetched: {exc}") from exc
     return parse(raw, sha256)

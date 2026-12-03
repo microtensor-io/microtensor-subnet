@@ -48,7 +48,7 @@ from microtensor_subnet.validator import (
     transcripts,
 )
 from microtensor_subnet.validator import replay as replaying
-from microtensor_subnet.validator.client import ServerClient, ServerError
+from microtensor_subnet.validator.client import AccessRefused, ServerClient, ServerError
 from microtensor_subnet.validator.config import CPU_PROFILE, EpochConfig
 from microtensor_subnet.validator.context import (
     ESCALATION,
@@ -1118,6 +1118,8 @@ def prepare_miner(runner: MinerModeRunner, hotkey: str, replayer: replaying.Repl
             raise EpochError(reason)
         runner.miner_transcripts[hotkey] = transcript
         runner.transcript_shas[hotkey] = sha
+    except AccessRefused:
+        raise
     except (EpochError, transcripts.TranscriptError, ServerError, OSError) as exc:
         record.failure = f"replay: {exc}"
         log.info("%s not replayed: %s", hotkey, exc)
@@ -2389,6 +2391,8 @@ def run_miner_mode_epoch(
         for miner in queue:
             try:
                 prepare_miner(runner, miner, replayer)
+            except AccessRefused:
+                raise
             except Exception as exc:
                 record = runner.records.setdefault(miner, MinerRecord(miner, "", "", 0))
                 record.failure = record.failure or f"evaluation: {exc}"

@@ -11,7 +11,7 @@ Netuid **129** on Bittensor mainnet (finney).
 | Software | Docker 27 or newer |
 | Network | a stable connection; every epoch the loop downloads each miner's transcript and the epoch bundles |
 | Uptime | the loop must be running at each epoch's Freeze 2 and through the 6 hour grading window that follows |
-| Access | a hotkey registered on netuid 129 with a validator permit, access granted to it by the team, and after that a registered X25519 key |
+| Access | a hotkey registered on netuid 129 with a validator permit, access granted to it by the team for the public addresses your validator connects from, and after that a registered X25519 key |
 | Spot check GPU | optional: an RTX 4090 for `P1` arenas, the NVIDIA driver and the NVIDIA Container Toolkit, the card free while the loop runs, and about 100 GB more disk for the engine image and the weights waiting for their check |
 
 ## 1. Host preparation
@@ -32,7 +32,9 @@ btcli subnet register --netuid 129 --subtensor.network finney --wallet.name <col
 
 ## 3. Keys and access
 
-Ask the team to grant your hotkey access first. The server takes an X25519 key only from a hotkey it has granted, so a key registered before the grant is refused with `this hotkey is not a permitted validator`.
+Ask the team to grant your hotkey access first, and send the public IP addresses or ranges your validator connects from. The server takes an X25519 key only from a hotkey it has granted, so a key registered before the grant is refused with `this hotkey is not a permitted validator`.
+
+Miner transcripts are not public. The server sends them only to a granted hotkey that signs its request and connects from one of its registered addresses, and only once uploads close. A request from any other address is refused with `this source address is not registered for this validator`, and the validator skips the epoch and tries again at its next poll instead of failing every miner. If your validator's public address changes, send the new one before the next close.
 
 The validator runs as uid 10001, and bittensor writes your hotkey readable only by you. Copy only the hotkey and `coldkeypub.txt` to a folder owned by uid 10001. Your coldkey stays out of it, because the validator signs with the hotkey alone:
 
@@ -195,6 +197,6 @@ Every validator runs this on its own, on CPU, and gets the same answer from the 
 | Model | Same weights hash, a change sketch similarity of at least 0.9, or at least 95% identical outputs over at least 20 common items | Specialist model and system |
 | Router | Same weights hash, or a change sketch similarity of at least 0.9 | System |
 
-The change sketch is a fixed 4096 number summary of the weights minus the arena's base model, so two fine tunes of one base are compared by what they changed. A model of another shape or a quantised model has no sketch and falls back to the hash and the outputs. A router only has a sketch when the arena definition names `references.router_base`. Harness and repair code is not compared, so miners may share it. A miner with a failure or a standing flag does not count as an earlier output for the behaviour comparison, because transcripts are public during the window.
+The change sketch is a fixed 4096 number summary of the weights minus the arena's base model, so two fine tunes of one base are compared by what they changed. A model of another shape or a quantised model has no sketch and falls back to the hash and the outputs. A router only has a sketch when the arena definition names `references.router_base`. Harness and repair code is not compared, so miners may share it. A miner with a failure or a standing flag does not count as an earlier output for the behaviour comparison.
 
 On testnet, when the inputs bundle carries no reference harness, your validator and every miner build it from the miner template at the commit pinned in `microtensor_subnet/validator/items.py`, so both sides produce identical prompts.
