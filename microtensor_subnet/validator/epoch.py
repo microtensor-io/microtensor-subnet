@@ -76,6 +76,7 @@ RECORDS_DIR: Final[str] = "records"
 ROUTERS_DIR: Final[str] = "routers"
 REPORT_FILE: Final[str] = "report.json"
 WEIGHTS_FILE: Final[str] = "weights.json"
+PENDING_FILE: Final[str] = "pending_weights.json"
 BURN_ROUNDS: Final[str] = "burn_rounds"
 LEGACY_CHAIN: Final[tuple[str, int]] = ("test", 576)
 WEIGHTS_GAP_BLOCKS: Final[int] = 100
@@ -2242,9 +2243,13 @@ def miner_mode_weights(
         standings, schedule=schedule, burn_to=burn_to, burn_unpaid=burn_unpaid
     )
     if weights and not config.dry_run:
+        state = state_dir(config.home, config.chain.network, config.chain.netuid)
+        if results_held(runner.client, context.arena_id, context.epoch_index, runner.hotkey):
+            hold_weights(state, context.arena_id, context.epoch_index, weights)
+            return weights, burned
         sent, reason = submit_weights(
             chain,
-            state_dir(config.home, config.chain.network, config.chain.netuid),
+            state,
             weights,
             (round_name(context.arena_id, context.epoch_index),),
             settled=True,
@@ -2255,6 +2260,78 @@ def miner_mode_weights(
                 reason,
             )
     return weights, burned
+
+
+def results_held(client: ServerClient, arena_id: str, index: int, hotkey: str) -> bool:
+    try:
+        found = client.results_approval(arena_id, index, hotkey)
+    except ServerError as exc:
+        log.warning("the results approval was not read; the weights wait: %s", exc)
+        return True
+    return bool(found and found.get("held"))
+
+
+def pending_weights(state: Path) -> dict[str, dict[str, Any]]:
+    try:
+        found = json.loads((state / PENDING_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(found, dict):
+        return {}
+    return {str(name): dict(entry) for name, entry in found.items() if isinstance(entry, dict)}
+
+
+def _write_pending(state: Path, entries: Mapping[str, Mapping[str, Any]]) -> None:
+    target = state / PENDING_FILE
+    if not entries:
+        target.unlink(missing_ok=True)
+        return
+    state.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(target.name + ".part")
+    partial.write_text(json.dumps(dict(entries)), encoding="utf-8")
+    partial.replace(target)
+
+
+def hold_weights(state: Path, arena_id: str, index: int, weights: Mapping[str, float]) -> None:
+    name = round_name(arena_id, index)
+    with WEIGHTS_LOCK:
+        entries = pending_weights(state)
+        entries[name] = {
+            "arena_id": arena_id,
+            "epoch_index": int(index),
+            "weights": dict(weights),
+        }
+        _write_pending(state, entries)
+    log.warning("round %s: the weights wait until the owner approves this report", name)
+
+
+def release_approved(chain: Any, server: ServerClient, state: Path, hotkey: str) -> list[str]:
+    released: list[str] = []
+    for name, entry in sorted(pending_weights(state).items()):
+        try:
+            arena_id, index = str(entry["arena_id"]), int(entry["epoch_index"])
+            weights = {str(k): float(v) for k, v in dict(entry["weights"]).items()}
+        except (KeyError, TypeError, ValueError):
+            log.error("round %s: the pending weights are unreadable; dropped", name)
+            weights = {}
+        if weights and results_held(server, arena_id, index, hotkey):
+            log.info("round %s: the weights still wait for the owner's approval", name)
+            continue
+        with WEIGHTS_LOCK:
+            sent, reason = (
+                _submit(chain, state, weights, (name,), settled=True)
+                if weights
+                else (False, "nothing to send")
+            )
+            entries = pending_weights(state)
+            entries.pop(name, None)
+            _write_pending(state, entries)
+        released.append(name)
+        if sent:
+            log.info("round %s: approved; the weights were set", name)
+        elif weights:
+            log.error("round %s: approved; the weights go again shortly: %s", name, reason)
+    return released
 
 
 def miner_mode_report(
