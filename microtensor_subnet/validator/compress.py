@@ -83,7 +83,7 @@ LOOP_SHARE: Final[float] = 0.5
 @dataclass(frozen=True, slots=True)
 class Judge:
     count_tokens: Callable[[str], int]
-    answer: Callable[[str, Sequence[str]], list[str]]
+    answer: Callable[[str, Sequence[str]], list[str]] | None
     pass_threshold: float = 0.6
     min_output_tokens: int = 1000
     max_output_share: float = 0.05
@@ -223,6 +223,8 @@ def probe_score(probe: Mapping[str, Any], answer: str) -> float:
 def continuation(summary: str, probes: Sequence[Mapping[str, Any]], judge: Judge) -> float:
     if not probes:
         return 1.0
+    if judge.answer is None:
+        raise ValueError("the probe questions need the probe agent")
     answers = judge.answer(summary, [str(p.get("question", "")) for p in probes])
     scores = [probe_score(p, a) for p, a in zip(probes, answers, strict=False)]
     return sum(scores) / len(probes)
@@ -247,6 +249,10 @@ def grade(
     text = raw.strip()
     kept = recall(text, label.get("facts") or [])
     invented = hallucination(text, session)
+    if judge.answer is None:
+        score = (1 - invented) * kept
+        reason = f"recall {kept:.2f}, invented {invented:.2f}, no probe"
+        return Verdict(round(score, 6), score >= judge.pass_threshold, reason)
     carried = continuation(text, label.get("probes") or [], judge)
     score = (1 - invented) * (0.5 * kept + 0.5 * carried)
     reason = f"recall {kept:.2f}, invented {invented:.2f}, continuation {carried:.2f}"

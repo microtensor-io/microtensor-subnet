@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import secrets
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -280,11 +281,23 @@ def token_ids(model_dir: Path) -> Callable[[str], list[int]]:
     from tokenizers import Tokenizer
 
     tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
-    return lambda text: list(tokenizer.encode(text, add_special_tokens=False).ids)
+    lock = threading.Lock()
+
+    def encode(text: str) -> list[int]:
+        with lock:
+            return list(tokenizer.encode(text, add_special_tokens=False).ids)
+
+    return encode
 
 
 def token_counter(model_dir: Path) -> Callable[[str], int]:
     from tokenizers import Tokenizer
 
     tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
-    return lambda text: len(tokenizer.encode(text).ids)
+    lock = threading.Lock()
+
+    def count(text: str) -> int:
+        with lock:
+            return len(tokenizer.encode(text).ids)
+
+    return count

@@ -145,6 +145,10 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     _add_profile(run)
     run.add_argument("--item-limit", type=int, default=0, help="development only")
     run.add_argument("--dry-run", action="store_true", help="evaluate and report, set no weights")
+    run.add_argument(
+        "--no-probe", action="store_true", help="grade compression on recall and invented facts"
+    )
+    run.add_argument("--workers", type=int, default=1, help="miners evaluated at once")
     add_chain_arguments(run)
     add_common_arguments(run)
     run.set_defaults(handler=_run)
@@ -636,6 +640,8 @@ def _settings(args: argparse.Namespace, config: Any) -> EpochConfig:
         item_limit=args.item_limit,
         slm_memory_share=float(getattr(args, "slm_memory_share", 0.0) or 0.0),
         profile=str(getattr(args, "profile", "") or ""),
+        probe=not getattr(args, "no_probe", False),
+        workers=max(1, int(getattr(args, "workers", 1) or 1)),
     )
 
 

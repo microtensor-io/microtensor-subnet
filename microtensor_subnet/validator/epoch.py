@@ -9,6 +9,7 @@ import shutil
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -692,12 +693,9 @@ class MinerModeRunner:
         self.docker.sweep()
 
 
-def start_miner_mode_probe(
+def start_probe_agent(
     config: EpochConfig, context: EpochContext, engine: Docker
-) -> probe_judge.ProbeAgent | None:
-    if context.grader != compress.GRADER:
-        return None
-    grading = context.grading
+) -> probe_judge.ProbeAgent:
     spec = probe_judge.ProbeSpec.from_definition(context.definition)
     model_file = probe_judge.fetch_probe(spec, config.cache_dir)
     images = (context.definition.get("evaluation") or {}).get("images") or {}
@@ -719,6 +717,16 @@ def start_miner_mode_probe(
         threads=threads,
     )
     agent.start(config.slm_ready_seconds)
+    return agent
+
+
+def start_miner_mode_probe(
+    config: EpochConfig, context: EpochContext, engine: Docker
+) -> probe_judge.ProbeAgent | None:
+    if context.grader != compress.GRADER:
+        return None
+    grading = context.grading
+    agent = start_probe_agent(config, context, engine) if config.probe else None
     tokenizer = str(grading.get("tokenizer") or "")
     tokenizer_revision = str(grading.get("tokenizer_revision") or "main")
     tokenizer_dir = (
@@ -728,7 +736,7 @@ def start_miner_mode_probe(
     )
     context.judge = compress.Judge(
         count_tokens=probe_judge.token_counter(tokenizer_dir),
-        answer=agent.answer,
+        answer=agent.answer if agent is not None else None,
         pass_threshold=float(grading.get("pass_threshold") or 0.6),
         min_output_tokens=int(grading.get("min_output_tokens") or 1000),
         max_output_share=float(grading.get("max_output_share") or 0.05),
@@ -2409,6 +2417,23 @@ def save_miner_mode_record(runner: MinerModeRunner, record: MinerRecord) -> None
         log.warning("%s record not written: %s", record.hotkey, exc)
 
 
+def evaluate_miner(runner: MinerModeRunner, miner: str, replayer: replaying.Replayer) -> None:
+    try:
+        prepare_miner(runner, miner, replayer)
+    except AccessRefused:
+        raise
+    except Exception as exc:
+        record = runner.records.setdefault(miner, MinerRecord(miner, "", "", 0))
+        record.failure = record.failure or f"evaluation: {exc}"
+        log.warning("%s failed: %s", miner, exc)
+    try:
+        grade_miner(runner, miner)
+    except Exception as exc:
+        runner.records[miner].failure = f"grading: {exc}"
+        log.warning("%s grading failed: %s", miner, exc)
+    slim_transcript(runner, miner)
+
+
 def run_miner_mode_epoch(
     config: EpochConfig, *, chain: Any, wallet: Any, epoch_index: int, docker: Docker | None = None
 ) -> Outcome:
@@ -2465,21 +2490,12 @@ def run_miner_mode_epoch(
         for position, miner in enumerate(queue):
             reporter.post(miner, progress.QUEUED, position + 1, len(queue))
         replayer = replayer_for(runner)
-        for miner in queue:
-            try:
-                prepare_miner(runner, miner, replayer)
-            except AccessRefused:
-                raise
-            except Exception as exc:
-                record = runner.records.setdefault(miner, MinerRecord(miner, "", "", 0))
-                record.failure = record.failure or f"evaluation: {exc}"
-                log.warning("%s failed: %s", miner, exc)
-            try:
-                grade_miner(runner, miner)
-            except Exception as exc:
-                runner.records[miner].failure = f"grading: {exc}"
-                log.warning("%s grading failed: %s", miner, exc)
-            slim_transcript(runner, miner)
+        if config.workers > 1:
+            with ThreadPoolExecutor(max_workers=config.workers) as pool:
+                list(pool.map(lambda miner: evaluate_miner(runner, miner, replayer), queue))
+        else:
+            for miner in queue:
+                evaluate_miner(runner, miner, replayer)
         coordinator_phase(runner)
         collect_fraud(runner)
         pull_router_weights(runner)
