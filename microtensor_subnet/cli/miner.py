@@ -69,6 +69,11 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     token.add_argument("--arena", required=True)
     token.add_argument("--server", default=os.environ.get("MT_SERVER_URL", PUBLIC_SERVER_URL))
+    token.add_argument(
+        "--stand-in",
+        action="store_true",
+        help="save this key's validator relay token, for runs a stand in key the arena names signs",
+    )
     add_chain_arguments(token)
     add_common_arguments(token)
     token.set_defaults(handler=_token)
@@ -79,6 +84,11 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     upload.add_argument("--arena", required=True)
     upload.add_argument("--epoch", type=int, required=True)
     upload.add_argument("--transcript", type=Path, required=True)
+    upload.add_argument(
+        "--for-miner",
+        default=os.environ.get("MT_FOR_MINER", ""),
+        help="sign as a stand in key the arena names and send for this miner",
+    )
     upload.add_argument("--server", default=os.environ.get("MT_SERVER_URL", PUBLIC_SERVER_URL))
     add_chain_arguments(upload)
     add_common_arguments(upload)
@@ -217,7 +227,7 @@ def _token(args: argparse.Namespace) -> int:
     hotkey = hotkey_address(wallet)
     server = ServerClient(args.server, hotkey, wallet)
     try:
-        found = server.miner_relay_token(args.arena)
+        found = server.relay_token() if args.stand_in else server.miner_relay_token(args.arena)
     except ServerError as exc:
         return fail(str(exc))
     secret = str(found.get("token") or "")
@@ -228,9 +238,11 @@ def _token(args: argparse.Namespace) -> int:
         runner.save_relay_token(path, secret)
     except OSError as exc:
         return fail(str(exc))
+    limit = found.get("relay_limit_micros") if args.stand_in else found.get("allowance_micros")
     print(f"hotkey      {hotkey}")
-    print(f"epoch       {found.get('epoch_index', '')}")
-    print(f"allowance   {found.get('allowance_micros', '')} micros")
+    if not args.stand_in:
+        print(f"epoch       {found.get('epoch_index', '')}")
+    print(f"allowance   {limit if limit is not None else ''} micros")
     print(f"saved       {path}")
     print("copy it to keys/relay.token under the run's --home; a newer token replaces this one")
     return 0
@@ -241,10 +253,16 @@ def _upload(args: argparse.Namespace) -> int:
     wallet = open_wallet(config)
     hotkey = hotkey_address(wallet)
     _show_logs()
-    server = ServerClient(args.server, hotkey, wallet)
+    target = str(args.for_miner or "").strip()
+    server = ServerClient(args.server, hotkey, wallet, for_miner=target)
     try:
         upload = runner.upload_saved(
-            Path(args.transcript), args.arena, int(args.epoch), client=server, wallet=wallet
+            Path(args.transcript),
+            args.arena,
+            int(args.epoch),
+            client=server,
+            wallet=wallet,
+            for_miner=target,
         )
     except (runner.RunnerError, ServerError, OSError, ValueError) as exc:
         return fail(str(exc))
