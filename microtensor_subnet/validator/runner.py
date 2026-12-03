@@ -1392,14 +1392,23 @@ def send_transcript(
 
 
 def upload_saved(
-    path: Path, arena_id: str, epoch_index: int, *, client: ServerClient, wallet: Any = None
+    path: Path,
+    arena_id: str,
+    epoch_index: int,
+    *,
+    client: ServerClient,
+    wallet: Any = None,
+    for_miner: str = "",
 ) -> Upload:
     found = load_transcript(path)
+    owner = for_miner or client.hotkey
     if str(found.get("arena_id")) != arena_id or str(found.get("epoch")) != str(epoch_index):
         raise RunnerError(f"{path} is for {found.get('arena_id')} epoch {found.get('epoch')}")
-    if str(found.get("miner_hotkey")) != client.hotkey:
-        raise RunnerError(f"{path} belongs to {found.get('miner_hotkey')}, not this hotkey")
+    if str(found.get("miner_hotkey")) != owner:
+        raise RunnerError(f"{path} belongs to {found.get('miner_hotkey')}, not {owner}")
     if wallet is not None and not found.get(transcript.SIGNATURE_KEY):
+        if for_miner:
+            found = {**found, "signed_by": client.hotkey}
         found = transcript.sign(found, wallet)
         saving = path.with_name(path.name + ".part")
         saving.write_bytes(transcript.encode(found))
