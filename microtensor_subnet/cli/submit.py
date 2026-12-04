@@ -81,6 +81,9 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     validate.add_argument("--artifact", type=Path, required=True)
     validate.add_argument("--slm", type=Path, help="slm repository root")
     validate.add_argument("--allowed-bases", default="", help="comma separated, from the arena")
+    validate.add_argument("--allowed-licenses", default="", help="comma separated, from the arena")
+    validate.add_argument("--arena", default="", help="read the allowed bases and licences")
+    validate.add_argument("--server", default=PUBLIC_SERVER_URL)
     add_common_arguments(validate)
     validate.set_defaults(handler=_validate)
 
@@ -212,7 +215,15 @@ def _validate(args: argparse.Namespace) -> int:
             findings.problems.append("pass --slm with the slm repository to check it")
         else:
             bases = [b.strip() for b in str(args.allowed_bases).split(",") if b.strip()]
-            more = check_slm_repo(args.slm, manifest.slm, bases)
+            licences = [x.strip() for x in str(args.allowed_licenses).split(",") if x.strip()]
+            if args.arena:
+                try:
+                    definition = dict(_arena(args.server, args.arena).get("definition") or {})
+                except ValueError as exc:
+                    return fail(str(exc))
+                bases = bases or [str(b) for b in definition.get("allowed_bases") or []]
+                licences = licences or [str(x) for x in definition.get("allowed_licenses") or []]
+            more = check_slm_repo(args.slm, manifest.slm, bases, allowed_licenses=licences)
             findings.problems += more.problems
             findings.notes += more.notes
     for note in findings.notes:
