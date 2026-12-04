@@ -16,6 +16,7 @@ from microtensor_subnet.artifact.validate import (
     ManifestError,
     check_artifact,
     check_slm_repo,
+    licence_problem,
     load_manifest,
     manifest_sha256,
     weights_sha256,
@@ -233,17 +234,9 @@ def materialise(
             slm_dir, manifest.slm, allowed_bases, bounds=bounds, formats=formats or ()
         )
         findings.problems += more.problems
-        licence = card_value(slm_dir, "license")
-        submission = (
-            licence == "other"
-            and card_value(slm_dir, "license_name") == contract.SUBMISSION_LICENCE
-        )
-        if (
-            allowed_licenses
-            and not submission
-            and licence not in [x.lower() for x in allowed_licenses]
-        ):
-            findings.problems.append(f"slm licence {licence!r} is not allowed in this arena")
+        licence = licence_problem(slm_dir, allowed_licenses)
+        if licence:
+            findings.problems.append(licence)
         try:
             parameters = model_parameters(slm_dir)
         except ParameterError as exc:
@@ -262,18 +255,3 @@ def materialise(
         config=_config(artifact_dir),
         slm_parameters=parameters,
     )
-
-
-def card_value(root: Path, wanted: str) -> str:
-    card = root / "README.md"
-    if not card.is_file():
-        return ""
-    text = card.read_text(encoding="utf-8", errors="replace")
-    if not text.startswith("---"):
-        return ""
-    front = text.split("---", 2)[1] if text.count("---") >= 2 else ""
-    for line in front.splitlines():
-        key, _, value = line.partition(":")
-        if key.strip().lower() == wanted:
-            return value.strip().strip("'\"").lower()
-    return ""

@@ -16,7 +16,8 @@ from microtensor_subnet.artifact.params import (
     model_parameters,
     safetensors_in,
 )
-from microtensor_subnet.validator import collect, provenance, score
+from microtensor_subnet.artifact.validate import card_value, licence_problem
+from microtensor_subnet.validator import provenance, score
 from microtensor_subnet.validator.context import Artifact, EpochContext
 from microtensor_subnet.validator.results import SlmRun
 
@@ -174,8 +175,8 @@ def weight_format(slm_dir: Path) -> str:
 @functools.lru_cache(maxsize=1024)
 def labels(slm_dir: Path) -> tuple[str, str, str]:
     return (
-        collect.card_value(slm_dir, "license"),
-        collect.card_value(slm_dir, "license_name"),
+        card_value(slm_dir, "license"),
+        card_value(slm_dir, "license_name"),
         weight_format(slm_dir),
     )
 
@@ -200,6 +201,26 @@ def config_problem(context: EpochContext, config: Mapping[str, Any]) -> str:
     if outputs and new_tokens > outputs:
         return f"config.json asks for {new_tokens} output tokens, over {outputs}"
     return ""
+
+
+def rules_problem(context: EpochContext, entry: Mapping[str, Any], slm_dir: Path | None) -> str:
+    block = entry.get("slm")
+    files = block.get("files") if isinstance(block, Mapping) else None
+    names = {str(name) for name in files} if isinstance(files, Mapping) else set()
+    if not names or slm_dir is None:
+        return "the mirror lists no slm files"
+    full = any(name.endswith(".safetensors") for name in names)
+    needed = contract.SLM_REQUIRED_FILES if full else contract.SLM_GGUF_REQUIRED_FILES
+    missing = [name for name in needed if name not in names]
+    if missing:
+        return f"{', '.join(missing)} missing from the slm repository"
+    base = str(entry.get("base_model") or "").strip()
+    if not base:
+        return "the mirror names no base_model"
+    allowed = [str(b).lower() for b in context.definition.get("allowed_bases") or []]
+    if allowed and base.lower() not in allowed:
+        return f"base model {base[:120]!r} is not on the arena's allowed list"
+    return licence_problem(slm_dir, context.definition.get("allowed_licenses") or [])
 
 
 def file_problem(context: EpochContext, artifact: Artifact) -> str:

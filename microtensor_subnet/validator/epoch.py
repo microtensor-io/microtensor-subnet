@@ -1109,6 +1109,11 @@ def prepare_miner(runner: MinerModeRunner, hotkey: str, replayer: replaying.Repl
             artifact_dir=artifact_dir,
             slm_dir=slm_dir,
         )
+        problem = checks.rules_problem(runner.context, entry, slm_dir)
+        if problem:
+            record.failure = f"rules: {problem}"
+            log.info("%s refused: %s", hotkey, record.failure)
+            return
         note_code(runner, record, record.artifact)
         sha = runner.leaves.get(hotkey, "")
         if not sha:
@@ -1165,7 +1170,7 @@ def prepare_miner(runner: MinerModeRunner, hotkey: str, replayer: replaying.Repl
         slm_dir,
         base_dirs=runner.base_dirs,
         known_public=runner.known_public,
-        fallback=single_base(runner.context.definition),
+        fallback=str(entry.get("base_model") or ""),
     )
     record.provenance = dict(outcome.provenance)
     model_sketch(runner, hotkey, slm_dir, str(record.provenance.get("declared_base") or ""))

@@ -353,6 +353,33 @@ def _looks_secret(path: Path) -> bool:
     return any(marker in head for marker in _SECRET_MARKERS)
 
 
+def card_value(root: Path, wanted: str) -> str:
+    card = root / "README.md"
+    if not card.is_file():
+        return ""
+    text = card.read_text(encoding="utf-8", errors="replace")
+    if not text.startswith("---"):
+        return ""
+    front = text.split("---", 2)[1] if text.count("---") >= 2 else ""
+    for line in front.splitlines():
+        key, _, value = line.partition(":")
+        if key.strip().lower() == wanted:
+            return value.strip().strip("'\"").lower()
+    return ""
+
+
+def licence_problem(root: Path, allowed_licenses: Iterable[str]) -> str:
+    allowed = [str(x).lower() for x in allowed_licenses]
+    if not allowed:
+        return ""
+    licence = card_value(root, "license")
+    if licence == "other" and card_value(root, "license_name") == contract.SUBMISSION_LICENCE:
+        return ""
+    if licence in allowed:
+        return ""
+    return f"slm licence {licence!r} is not allowed in this arena"
+
+
 def check_slm_repo(
     root: Path,
     pin: SlmPin | None,
@@ -360,6 +387,7 @@ def check_slm_repo(
     *,
     bounds: tuple[int, int] | None = None,
     formats: Iterable[str] = (),
+    allowed_licenses: Iterable[str] = (),
 ) -> Findings:
     findings = Findings()
     present = set(tree_files(root))
@@ -399,13 +427,18 @@ def check_slm_repo(
                 findings.problems.append(f"pinned slm file {name} does not match its digest")
     bases = [b.lower() for b in allowed_bases]
     recipe = root / "training" / "recipe.json"
-    if bases and recipe.is_file():
+    if recipe.is_file():
         try:
-            base = str(json.loads(recipe.read_text(encoding="utf-8")).get("base_model", ""))
-        except ValueError:
+            base = str(json.loads(recipe.read_text(encoding="utf-8")).get("base_model") or "")
+        except (ValueError, AttributeError):
             base = ""
-        if base.lower() not in bases:
+        if not base.strip():
+            findings.problems.append("training/recipe.json names no base_model")
+        elif bases and base.strip().lower() not in bases:
             findings.problems.append(f"base model {base!r} is not on the arena's allowed list")
+    licence = licence_problem(root, allowed_licenses)
+    if licence:
+        findings.problems.append(licence)
     return findings
 
 
