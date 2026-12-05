@@ -52,7 +52,7 @@ def schedule_of(definition: Mapping[str, Any] | None) -> tuple[tuple[float, ...]
 def winner_rule(definition: Mapping[str, Any] | None) -> tuple[bool, float]:
     block = (definition or {}).get("scoring")
     scoring: Mapping[str, Any] = block if isinstance(block, Mapping) else {}
-    margin = scoring.get("margin")
+    margin = scoring.get("margin", 0)
     return scoring.get("winner_takes_all") is True, float(margin) if _positive(margin) else 0.0
 
 
