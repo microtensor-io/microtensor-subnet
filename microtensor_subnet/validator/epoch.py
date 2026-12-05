@@ -2240,6 +2240,20 @@ def miner_mode_weights(
         {h: r.artifact_sha for h, r in runner.records.items()},
         {h: r.commit_block for h, r in runner.records.items()},
     )
+    if pools.per_coldkey(context.definition):
+        later = pools.later_entries(
+            {
+                hotkey: (runner.coldkeys.get(hotkey) or record.coldkey, record.commit_block)
+                for hotkey, record in runner.records.items()
+            }
+        )
+        if later:
+            log.warning(
+                "%d entries share a coldkey with an earlier entry and earn nothing: %s",
+                len(later),
+                ", ".join(sorted(later)),
+            )
+            standings = pools.without(standings, later)
     burn_to = (
         _owner(chain) if score.Rules.from_definition(context.definition).burn_empty_pools else ""
     )
