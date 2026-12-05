@@ -2244,8 +2244,14 @@ def miner_mode_weights(
         _owner(chain) if score.Rules.from_definition(context.definition).burn_empty_pools else ""
     )
     schedule, burn_unpaid = pools.schedule_of(context.definition)
+    winner_takes_all, margin = pools.winner_rule(context.definition)
     weights, burned = pools.combine(
-        standings, schedule=schedule, burn_to=burn_to, burn_unpaid=burn_unpaid
+        standings,
+        schedule=schedule,
+        burn_to=burn_to,
+        burn_unpaid=burn_unpaid,
+        winner_takes_all=winner_takes_all,
+        margin=margin,
     )
     if weights and not config.dry_run:
         state = state_dir(config.home, config.chain.network, config.chain.netuid)
