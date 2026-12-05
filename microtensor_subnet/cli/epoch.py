@@ -56,6 +56,7 @@ from microtensor_subnet.validator.epoch import (
     EpochError,
     burn_for_round,
     end_round_burn,
+    keeps_previous,
     kept_rounds,
     miner_mode_definition,
     refresh_weights,
@@ -659,11 +660,15 @@ def _poll_arena(
     if arena is None:
         log.warning("arena %s is unknown to %s", arena_id, args.server)
         return
-    if not miner_mode_definition(dict(arena.get("definition") or {})):
+    definition = dict(arena.get("definition") or {})
+    if not miner_mode_definition(definition):
         log.warning("arena %s carries no evaluation block; skipped", arena_id)
         return
     if index is not None and int(index) not in done:
-        _burn_if_new_round(client, server, state, arena_id, int(index))
+        if keeps_previous(definition):
+            log.info("%s keeps the last settled weights until its round settles", arena_id)
+        else:
+            _burn_if_new_round(client, server, state, arena_id, int(index))
     if current.get("phase") != "settling" or index is None or int(index) in done:
         log.info("block %d: %s epoch %s is %s", block, arena_id, index, current.get("phase"))
         return

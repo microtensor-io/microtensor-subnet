@@ -2005,6 +2005,14 @@ def kept_rounds(state: Path) -> set[str]:
     return _kept_names(state, "rounds")
 
 
+HANDOVER = "handover"
+KEEP_PREVIOUS = "keep_previous"
+
+
+def keeps_previous(definition: Mapping[str, Any] | None) -> bool:
+    return (definition or {}).get(HANDOVER) == KEEP_PREVIOUS
+
+
 def burn_rounds(state: Path) -> set[str]:
     return _kept_names(state, BURN_ROUNDS)
 
