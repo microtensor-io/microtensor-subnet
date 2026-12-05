@@ -41,6 +41,7 @@ from microtensor_subnet.cli.common import (
 from microtensor_subnet.core import profiles
 from microtensor_subnet.core.constants import PUBLIC_SERVER_URL
 from microtensor_subnet.core.profiles import PROFILES
+from microtensor_subnet.scoring.pools import per_coldkey
 
 log = logging.getLogger("microtensor_subnet.cli.submit")
 TIMEOUT_SECONDS = 20
@@ -101,6 +102,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     commit.add_argument("--artifact-sha", required=True, help="artifact repository commit sha")
     commit.add_argument("--fee-block", type=int, default=0, help="0 when the arena is free")
     commit.add_argument("--fee-index", type=int, default=0, help="0 when the arena is free")
+    commit.add_argument("--server", default=PUBLIC_SERVER_URL)
     commit.add_argument(
         "--open", action="store_true", help="commit the repository in the open instead of sealed"
     )
@@ -163,6 +165,63 @@ def runner_digest(server: str, arena_id: str) -> str:
             f"{arena_id} pins no runner image digest; pass --image-digest sha256:<64 hex>"
         )
     return digest
+
+
+def _arena_of(raw: str) -> str:
+    for kind in (SubmissionCommitment, SealedCommitment):
+        try:
+            found = kind.decode(raw)
+        except CommitmentError:
+            found = None
+        if found is not None:
+            return found.arena_id
+    return ""
+
+
+def coldkey_entries(
+    arena_id: str,
+    hotkey: str,
+    coldkeys: dict[str, str],
+    raws: dict[str, str],
+    blocks: dict[str, int],
+    window: tuple[int, int],
+) -> list[str]:
+    coldkey = coldkeys.get(hotkey, "")
+    if not coldkey:
+        return []
+    start, close = window
+    return sorted(
+        other
+        for other, owner in coldkeys.items()
+        if owner == coldkey
+        and other != hotkey
+        and _arena_of(raws.get(other, "")) == arena_id
+        and start <= blocks.get(other, -1) <= close
+    )
+
+
+def warn_coldkey(client: Any, arena: dict[str, Any], hotkey: str) -> None:
+    current = arena.get("current_epoch") or {}
+    if not per_coldkey(arena.get("definition")) or "start_block" not in current:
+        return
+    try:
+        coldkeys = client.snapshot().coldkeys()
+        coldkey = coldkeys.get(hotkey, "")
+        siblings = [h for h, c in coldkeys.items() if coldkey and c == coldkey and h != hotkey]
+        if not siblings:
+            return
+        raws = client.commitments(siblings)
+        blocks = client.commitment_blocks(siblings)
+    except (ChainError, OSError, ValueError) as exc:
+        log.warning("other entries of this coldkey could not be checked: %s", exc)
+        return
+    window = (int(current["start_block"]), int(current.get("open_block") or 0))
+    found = coldkey_entries(str(arena.get("id") or ""), hotkey, coldkeys, raws, blocks, window)
+    for other in found:
+        print(f"warning    hotkey {other} of this coldkey already entered this epoch;")
+    if found:
+        print("           this arena takes one entry per coldkey, so the earliest commit")
+        print("           keeps it and a later entry is refused with its fee lost")
 
 
 def _manifest(args: argparse.Namespace) -> int:
@@ -257,11 +316,12 @@ def _pay(args: argparse.Namespace) -> int:
     print(f"fee        {fee_tao:g} TAO, not refundable")
     print(f"pay to     {pay_to}")
     print(f"from       {coldkey_address(wallet)}")
+    client = open_client(config, wallet)
+    warn_coldkey(client, arena, hotkey_address(wallet))
     if not args.yes:
         answer = input("send this transfer from your coldkey? [y/N] ").strip().lower()
         if answer not in ("y", "yes"):
             return fail("not sent")
-    client = open_client(config, wallet)
     try:
         check_fits(args.arena, int(client.block()))
         receipt = client.transfer(pay_to, fee_tao)
@@ -324,6 +384,10 @@ def _commit(args: argparse.Namespace) -> int:
     config = chain_config(args)
     wallet = open_wallet(config)
     client = open_client(config, wallet)
+    try:
+        warn_coldkey(client, _arena(args.server, args.arena), hotkey_address(wallet))
+    except ValueError as exc:
+        log.warning("the arena could not be read: %s", exc)
     try:
         ok = client.publish(payload)
     except ChainError as exc:

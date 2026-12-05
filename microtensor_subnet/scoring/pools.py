@@ -18,6 +18,7 @@ RANK_PAYOUT: Final[tuple[float, ...]] = (0.40, 0.25, 0.15, 0.12, 0.08)
 LADDER_STEP: Final[float] = 0.01
 DIGITS: Final[int] = 9
 UNKNOWN_BLOCK: Final[int] = 2**62
+PER_COLDKEY: Final[str] = "one_entry_per_coldkey"
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +76,34 @@ def winner(
     best = max(overall.values())
     tied = [hotkey for hotkey, score in overall.items() if score >= best - margin - 1e-12]
     return min(tied, key=lambda hotkey: (blocks.get(hotkey, UNKNOWN_BLOCK), hotkey))
+
+
+def per_coldkey(definition: Mapping[str, Any] | None) -> bool:
+    return (definition or {}).get(PER_COLDKEY) is True
+
+
+def later_entries(entries: Mapping[str, tuple[str, int]]) -> set[str]:
+    first: dict[str, tuple[int, str]] = {}
+    for hotkey, (coldkey, block) in entries.items():
+        if not coldkey:
+            continue
+        key = (block if block > 0 else UNKNOWN_BLOCK, hotkey)
+        if coldkey not in first or key < first[coldkey]:
+            first[coldkey] = key
+    return {
+        hotkey
+        for hotkey, (coldkey, _) in entries.items()
+        if coldkey and first[coldkey][1] != hotkey
+    }
+
+
+def without(
+    standings: Mapping[str, Sequence[Standing]], dropped: set[str]
+) -> dict[str, list[Standing]]:
+    return {
+        pool: [standing for standing in rows if standing.hotkey not in dropped]
+        for pool, rows in standings.items()
+    }
 
 
 def _positive(value: Any) -> bool:
