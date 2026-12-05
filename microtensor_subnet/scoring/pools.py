@@ -17,6 +17,7 @@ POOL_SHARES: Final[dict[str, float]] = {SLM: 0.6, SYSTEM: 0.4}
 RANK_PAYOUT: Final[tuple[float, ...]] = (0.40, 0.25, 0.15, 0.12, 0.08)
 LADDER_STEP: Final[float] = 0.01
 DIGITS: Final[int] = 9
+UNKNOWN_BLOCK: Final[int] = 2**62
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +49,34 @@ def schedule_of(definition: Mapping[str, Any] | None) -> tuple[tuple[float, ...]
     return schedule, scoring.get("unpaid_ranks") == "burn"
 
 
+def winner_rule(definition: Mapping[str, Any] | None) -> tuple[bool, float]:
+    block = (definition or {}).get("scoring")
+    scoring: Mapping[str, Any] = block if isinstance(block, Mapping) else {}
+    margin = scoring.get("margin", 0)
+    return scoring.get("winner_takes_all") is True, float(margin) if _positive(margin) else 0.0
+
+
+def winner(
+    pools: Mapping[str, Sequence[Standing]],
+    shares: Mapping[str, float] = POOL_SHARES,
+    margin: float = 0.0,
+) -> str | None:
+    overall: dict[str, float] = {}
+    blocks: dict[str, int] = {}
+    for pool, share in shares.items():
+        for standing in pools.get(pool, ()):
+            block = standing.commit_block if standing.commit_block > 0 else UNKNOWN_BLOCK
+            blocks[standing.hotkey] = min(blocks.get(standing.hotkey, UNKNOWN_BLOCK), block)
+            if standing.eligible and standing.score > 0:
+                gained = share * standing.score
+                overall[standing.hotkey] = overall.get(standing.hotkey, 0.0) + gained
+    if not overall:
+        return None
+    best = max(overall.values())
+    tied = [hotkey for hotkey, score in overall.items() if score >= best - margin - 1e-12]
+    return min(tied, key=lambda hotkey: (blocks.get(hotkey, UNKNOWN_BLOCK), hotkey))
+
+
 def _positive(value: Any) -> bool:
     return not isinstance(value, bool) and isinstance(value, int | float) and value > 0
 
@@ -75,7 +104,15 @@ def combine(
     *,
     burn_to: str = "",
     burn_unpaid: bool = False,
+    winner_takes_all: bool = False,
+    margin: float = 0.0,
 ) -> tuple[dict[str, float], dict[str, float]]:
+    if winner_takes_all:
+        won = winner(pools, shares, margin)
+        if won is not None:
+            return {won: 1.0}, {}
+        everything = {pool: round(share, DIGITS) for pool, share in shares.items()}
+        return ({burn_to: 1.0} if burn_to else {}), everything
     weights: dict[str, float] = {}
     burned: dict[str, float] = {}
     for pool, share in shares.items():
