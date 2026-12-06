@@ -59,6 +59,15 @@ class Rules:
     def minimum(self, pool: str) -> int:
         return int(self.pool_min_items.get(pool, self.min_items))
 
+    @property
+    def ceiling(self) -> float:
+        return 1 + max(0.0, self.efficiency_range) + max(0.0, self.edge_max)
+
+    def bound(self, score: float) -> float:
+        if self.cap is None:
+            return min(1.0, max(0.0, score) / self.ceiling)
+        return max(0.0, min(self.cap, score))
+
     @classmethod
     def from_definition(cls, definition: Mapping[str, Any]) -> Rules:
         block = _mapping(definition.get("scoring"))
@@ -187,7 +196,7 @@ def slm_score(
     bonus = min(chosen.edge_max, chosen.edge_per_group * edge_groups)
     passed = gate_ok and provenance_ok and envelope_ok
     score = lower * factor * (1 + chosen.efficiency_range * eff + bonus) if passed else 0.0
-    score = max(0.0, score if chosen.cap is None else min(chosen.cap, score))
+    score = chosen.bound(score)
     _, families = _outcomes(run.runs)
     by_item = {r.item_id: r for r in reference.runs}
     paired = [1.0 if by_item[r.item_id].success else 0.0 for r in run.runs if r.item_id in by_item]

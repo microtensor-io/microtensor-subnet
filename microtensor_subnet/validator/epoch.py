@@ -594,22 +594,39 @@ def chain_coldkeys(chain: Any) -> dict[str, str]:
     return {str(k): str(v) for k, v in dict(found).items()}
 
 
-def banned_hotkeys(client: ServerClient, context: EpochContext) -> set[str]:
+def banned_hotkeys(client: ServerClient, context: EpochContext) -> dict[str, str]:
     try:
         rows = transcripts.client_method(client, "bans")(context.arena_id)
     except Exception as exc:
         log.warning("bans not read: %s", exc)
-        return set()
-    found: set[str] = set()
+        return {}
+    found: dict[str, str] = {}
     for row in rows:
         if not isinstance(row, Mapping):
             continue
         since = int(row.get("from_epoch") or 0)
         until = int(row.get("until_epoch") or 0)
         if since <= context.epoch_index < until:
-            found.add(str(row.get("hotkey", "")))
-    found.discard("")
+            found[str(row.get("hotkey", ""))] = str(row.get("coldkey") or "")
+    found.pop("", None)
     return found
+
+
+def coldkey_of(context: EpochContext, coldkeys: Mapping[str, str], hotkey: str) -> str:
+    row = context.roster.get(hotkey) or {}
+    return str(row.get("coldkey") or coldkeys.get(hotkey, ""))
+
+
+def same_owner(flagged: Mapping[str, str], candidates: Mapping[str, str]) -> dict[str, str]:
+    owners: dict[str, str] = {}
+    for hotkey, coldkey in sorted(flagged.items()):
+        if coldkey:
+            owners.setdefault(coldkey, hotkey)
+    return {
+        hotkey: owners[coldkey]
+        for hotkey, coldkey in candidates.items()
+        if hotkey not in flagged and coldkey and coldkey in owners
+    }
 
 
 @dataclass(slots=True)
@@ -692,12 +709,14 @@ class MinerModeRunner:
         self.docker.sweep()
 
 
-def start_miner_mode_probe(
+def names_probe(definition: Mapping[str, Any]) -> bool:
+    block = definition.get("evaluation") or {}
+    return isinstance(block, Mapping) and isinstance(block.get("probe"), Mapping)
+
+
+def start_probe_agent(
     config: EpochConfig, context: EpochContext, engine: Docker
-) -> probe_judge.ProbeAgent | None:
-    if context.grader != compress.GRADER:
-        return None
-    grading = context.grading
+) -> probe_judge.ProbeAgent:
     spec = probe_judge.ProbeSpec.from_definition(context.definition)
     model_file = probe_judge.fetch_probe(spec, config.cache_dir)
     images = (context.definition.get("evaluation") or {}).get("images") or {}
@@ -719,6 +738,16 @@ def start_miner_mode_probe(
         threads=threads,
     )
     agent.start(config.slm_ready_seconds)
+    return agent
+
+
+def start_miner_mode_probe(
+    config: EpochConfig, context: EpochContext, engine: Docker
+) -> probe_judge.ProbeAgent | None:
+    if context.grader != compress.GRADER:
+        return None
+    grading = context.grading
+    agent = start_probe_agent(config, context, engine) if names_probe(context.definition) else None
     tokenizer = str(grading.get("tokenizer") or "")
     tokenizer_revision = str(grading.get("tokenizer_revision") or "main")
     tokenizer_dir = (
@@ -728,7 +757,7 @@ def start_miner_mode_probe(
     )
     context.judge = compress.Judge(
         count_tokens=probe_judge.token_counter(tokenizer_dir),
-        answer=agent.answer,
+        answer=agent.answer if agent is not None else None,
         pass_threshold=float(grading.get("pass_threshold") or 0.6),
         min_output_tokens=int(grading.get("min_output_tokens") or 1000),
         max_output_share=float(grading.get("max_output_share") or 0.05),
@@ -864,9 +893,17 @@ def set_up_miner_mode(
     )
     coordinator_reference(runner)
     reference_figures_from_labels(runner)
-    for banned in banned_hotkeys(client, context):
-        if runner.mirror.pop(banned, None) is not None:
-            log.info("%s is banned this epoch and is left out", banned)
+    banned = {
+        hotkey: coldkey or coldkey_of(context, coldkeys, hotkey)
+        for hotkey, coldkey in banned_hotkeys(client, context).items()
+    }
+    entered = {hotkey: coldkey_of(context, coldkeys, hotkey) for hotkey in runner.mirror}
+    for hotkey in banned:
+        if runner.mirror.pop(hotkey, None) is not None:
+            log.info("%s is banned this epoch and is left out", hotkey)
+    for hotkey, owner in same_owner(banned, entered).items():
+        if runner.mirror.pop(hotkey, None) is not None:
+            log.info("%s shares a coldkey with the banned %s and is left out", hotkey, owner)
     runner.own = own_checks.start(
         config,
         context,
@@ -1539,6 +1576,13 @@ def collect_fraud(runner: MinerModeRunner) -> None:
     if runner.own is not None:
         for hotkey, label in runner.own.fraud(index).items():
             runner.fraud.setdefault(hotkey, label)
+    flagged = {h: coldkey_of(context, runner.coldkeys, h) for h in runner.fraud}
+    entered = {
+        h: record.coldkey or coldkey_of(context, runner.coldkeys, h)
+        for h, record in runner.records.items()
+    }
+    for hotkey, owner in same_owner(flagged, entered).items():
+        runner.fraud[hotkey] = f"same coldkey as {owner}"
     for hotkey, label in runner.fraud.items():
         record = runner.records.get(hotkey)
         if record is not None and not record.failure:
@@ -1903,6 +1947,11 @@ def duplicates_phase(runner: MinerModeRunner, queue: Sequence[str]) -> None:
         part.outputs_checked = outputs_checked(runner.spot_checks.get(hotkey), part.outputs)
         entries.append(part)
     zeroed = duplicates.compare(entries)
+    owners = {e.hotkey: coldkey_of(runner.context, runner.coldkeys, e.hotkey) for e in entries}
+    earlier = duplicates.load_earlier(runner.inputs.trees.get(duplicates.EARLIER_TREE))
+    later = [e for e in entries if e.hotkey not in zeroed]
+    for hotkey, model in duplicates.copied_earlier(later, owners, earlier).items():
+        zeroed[hotkey] = dict.fromkeys(duplicates.POOLS_OF[duplicates.MODEL], model.label)
     for hotkey, record in runner.records.items():
         record.duplicates = dict(zeroed.get(hotkey) or {})
         if record.artifact is None:

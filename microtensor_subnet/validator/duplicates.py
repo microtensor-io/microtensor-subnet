@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import json
 import logging
 import math
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -32,6 +33,9 @@ METADATA: Final[str] = "__metadata__"
 SKETCH_SIMILARITY: Final[float] = 0.9
 SAME_OUTPUTS: Final[float] = 0.95
 MIN_COMMON_ITEMS: Final[int] = 20
+
+EARLIER_TREE: Final[str] = "earlier"
+EARLIER_FILE: Final[str] = "models.json"
 
 MODEL: Final[str] = "model"
 ROUTER_PART: Final[str] = "router"
@@ -266,6 +270,68 @@ def compare(entries: Sequence[Entry]) -> dict[str, dict[str, str]]:
                     zeroed.setdefault(pool, earlier.hotkey)
         if zeroed:
             found[later.hotkey] = zeroed
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class Earlier:
+    arena_id: str
+    epoch_index: int
+    hotkey: str
+    coldkey: str
+    commit_block: int
+    weights_sha256: str
+    sketch: tuple[float, ...] | None
+
+    @property
+    def label(self) -> str:
+        return f"{self.hotkey} in {self.arena_id} epoch {self.epoch_index}"
+
+
+def load_earlier(tree: Path | None) -> list[Earlier]:
+    if tree is None or not (tree / EARLIER_FILE).is_file():
+        return []
+    try:
+        body = json.loads((tree / EARLIER_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        log.warning("the earlier models file is not readable: %s", exc)
+        return []
+    found: list[Earlier] = []
+    for row in body.get("models") or [] if isinstance(body, Mapping) else []:
+        if not isinstance(row, Mapping):
+            continue
+        sketch = row.get("sketch")
+        found.append(
+            Earlier(
+                arena_id=str(row.get("arena_id", "")),
+                epoch_index=int(row.get("epoch_index") or 0),
+                hotkey=str(row.get("hotkey", "")),
+                coldkey=str(row.get("coldkey", "")),
+                commit_block=int(row.get("commit_block") or 0),
+                weights_sha256=str(row.get("weights_sha256", "")),
+                sketch=tuple(float(v) for v in sketch)
+                if isinstance(sketch, list) and len(sketch) == SKETCH_SIZE
+                else None,
+            )
+        )
+    return sorted(found, key=lambda e: (e.commit_block <= 0, e.commit_block, e.hotkey))
+
+
+def copied_earlier(
+    entries: Sequence[Entry], coldkeys: Mapping[str, str], earlier: Sequence[Earlier]
+) -> dict[str, Earlier]:
+    found: dict[str, Earlier] = {}
+    for entry in entries:
+        for model in earlier:
+            if not _same_weights(
+                entry.weights_sha256, model.weights_sha256, entry.sketch, model.sketch
+            ):
+                continue
+            owner = coldkeys.get(entry.hotkey, "")
+            if model.hotkey != entry.hotkey and not (owner and owner == model.coldkey):
+                log.info("%s copies the model revealed by %s", entry.hotkey, model.label)
+                found[entry.hotkey] = model
+            break
     return found
 
 
