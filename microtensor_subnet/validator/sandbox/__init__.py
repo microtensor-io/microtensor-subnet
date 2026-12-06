@@ -106,6 +106,8 @@ class Limits:
     router_max_parameters: int = contract.ROUTER_CPU_PARAMETERS
     router_max_input_tokens: int = ROUTER_INPUT_CEILING
     max_model_calls: int = 0
+    max_total_tokens: int = 0
+    repair_max_input_tokens: int = 0
     model_faults: bool = False
     device: str = "gpu"
     cpu_threads: int = 0
@@ -135,6 +137,8 @@ class Limits:
             ),
             router_max_input_tokens=int(router.get("max_input_tokens") or ROUTER_INPUT_CEILING),
             max_model_calls=int(harness.get("max_model_calls") or 0),
+            max_total_tokens=int(harness.get("max_total_tokens") or 0),
+            repair_max_input_tokens=int(harness.get("repair_max_input_tokens") or 0),
             model_faults=harness.get("faults") == "model",
             device=str(envelope.get("device") or "gpu"),
             cpu_threads=int(reference.get("threads") or 0),

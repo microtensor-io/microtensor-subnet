@@ -45,6 +45,7 @@ log = logging.getLogger("microtensor_subnet.validator.replay")
 FAKETIME: Final[str] = "@2026-01-01 00:00:00 x0"
 FAKETIME_LIBRARY: Final[str] = "/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1"
 REPAIR_ERRORS: Final[str] = "the draft returned the wrong result"
+NO_REPLY: Final[frozenset[str]] = frozenset({"timeout", "error"})
 ROUTES: Final[dict[str, str]] = {
     HARNESS: contract.HARNESS_RUN,
     ESCALATION: contract.ESCALATION_REPAIR,
@@ -353,11 +354,16 @@ class Replayer:
         count_tokens: Callable[[str], int] | None,
     ) -> None:
         key = (item_id, condition)
-        slm = [c for c in calls if str(c.get("kind", "")) == transcripts.KIND_SLM]
-        limit = self.limits.max_model_calls
-        if limit and len(slm) > limit:
+        slm = sorted(
+            (c for c in calls if str(c.get("kind", "")) == transcripts.KIND_SLM),
+            key=lambda c: int(c.get("seq") or 0),
+        )
+        limits = self.limits
+        if limits.max_model_calls and len(slm) > limits.max_model_calls:
             result.over_calls.add(item_id)
-        for call in slm:
+        replied = bool(slm) and str(slm[0].get("fault") or "") not in NO_REPLY
+        spent = 0
+        for index, call in enumerate(slm):
             produced = len(call.get("output_tokens") or [])
             if self.max_output_tokens and produced > self.max_output_tokens:
                 result.item_failures.setdefault(
@@ -368,14 +374,27 @@ class Replayer:
                 result.item_failures.setdefault(
                     key, f"{claimed} prompt tokens, over {self.max_input_tokens}"
                 )
-            prompt = prompts.get((item_id, condition, int(call.get("seq") or 0)))
-            if prompt is None or count_tokens is None or not self.max_input_tokens:
+            if str(call.get("fault") or "") in NO_REPLY:
                 continue
-            counted = count_tokens(prompt)
-            if counted > self.max_input_tokens:
+            prompt = prompts.get((item_id, condition, int(call.get("seq") or 0)))
+            counted = count_tokens(prompt) if prompt is not None and count_tokens else 0
+            if self.max_input_tokens and counted > self.max_input_tokens:
                 result.item_failures.setdefault(
                     key, f"{counted} prompt tokens, over {self.max_input_tokens}"
                 )
+            sent = max(claimed, counted)
+            spent += sent + produced
+            repair = limits.repair_max_input_tokens
+            if index == 1 and replied and repair and sent > repair:
+                result.item_failures.setdefault(
+                    key,
+                    f"the second call sent {sent} prompt tokens after the first got a reply, "
+                    f"over {repair}",
+                )
+        if limits.max_total_tokens and spent > limits.max_total_tokens:
+            result.item_failures.setdefault(
+                key, f"{spent} tokens across the model calls, over {limits.max_total_tokens}"
+            )
 
     def _direct(
         self,
