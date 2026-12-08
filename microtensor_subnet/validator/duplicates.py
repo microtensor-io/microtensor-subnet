@@ -39,10 +39,16 @@ EARLIER_FILE: Final[str] = "models.json"
 
 MODEL: Final[str] = "model"
 ROUTER_PART: Final[str] = "router"
+HARNESS_PART: Final[str] = "harness"
 POOLS_OF: Final[dict[str, tuple[str, ...]]] = {
     MODEL: (SLM, SYSTEM),
     ROUTER_PART: (SYSTEM,),
+    HARNESS_PART: (SLM, SYSTEM),
 }
+HARNESS_SKIPPED: Final[frozenset[str]] = frozenset({"manifest.json"})
+HARNESS_SETTINGS: Final[frozenset[str]] = frozenset({"config.json"})
+BYTECODE_DIR: Final[str] = "__pycache__"
+BYTECODE_SUFFIXES: Final[tuple[str, ...]] = (".pyc", ".pyo")
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +232,7 @@ class Entry:
     router_sketch: list[float] | None = None
     outputs: dict[str, tuple[int, ...]] = field(default_factory=dict)
     outputs_checked: bool = False
+    harness_sha256: str = ""
 
 
 def _same_weights(
@@ -270,6 +277,35 @@ def compare(entries: Sequence[Entry]) -> dict[str, dict[str, str]]:
                     zeroed.setdefault(pool, earlier.hotkey)
         if zeroed:
             found[later.hotkey] = zeroed
+    return found
+
+
+def _harness_file(name: str) -> bool:
+    if name in HARNESS_SKIPPED or name.endswith(BYTECODE_SUFFIXES):
+        return False
+    return BYTECODE_DIR not in name.split("/")
+
+
+def harness_sha256(files: Mapping[str, str], template: frozenset[str]) -> str:
+    kept = {name: digest for name, digest in files.items() if _harness_file(name)}
+    if all(digest in template or name in HARNESS_SETTINGS for name, digest in kept.items()):
+        return ""
+    body = json.dumps(sorted(kept.items()), separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def shared_harness(entries: Sequence[Entry]) -> dict[str, list[str]]:
+    groups: dict[str, list[str]] = {}
+    for entry in entries:
+        if entry.harness_sha256:
+            groups.setdefault(entry.harness_sha256, []).append(entry.hotkey)
+    found: dict[str, list[str]] = {}
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        log.info("%s share one harness", ", ".join(members))
+        for hotkey in members:
+            found[hotkey] = [other for other in members if other != hotkey]
     return found
 
 

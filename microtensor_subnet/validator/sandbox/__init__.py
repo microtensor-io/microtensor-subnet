@@ -112,6 +112,10 @@ class Limits:
     device: str = "gpu"
     cpu_threads: int = 0
     memory_cap_gb: float = 0.0
+    first_call_arena_prompt: bool = False
+    own_cap_cut_percent: int = 0
+    unrepaired_fault_micros: int = 0
+    shared_harness_out: bool = False
 
     @property
     def on_cpu(self) -> bool:
@@ -143,6 +147,10 @@ class Limits:
             device=str(envelope.get("device") or "gpu"),
             cpu_threads=int(reference.get("threads") or 0),
             memory_cap_gb=float(reference.get("memory_cap_gb") or 0),
+            first_call_arena_prompt=bool(int(harness.get("first_call_arena_prompt") or 0)),
+            own_cap_cut_percent=int(harness.get("own_cap_cut_percent") or 0),
+            unrepaired_fault_micros=int(harness.get("unrepaired_fault_micros") or 0),
+            shared_harness_out=bool(int(harness.get("shared_harness_out") or 0)),
         )
 
 
