@@ -46,6 +46,10 @@ FAKETIME: Final[str] = "@2026-01-01 00:00:00 x0"
 FAKETIME_LIBRARY: Final[str] = "/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1"
 REPAIR_ERRORS: Final[str] = "the draft returned the wrong result"
 NO_REPLY: Final[frozenset[str]] = frozenset({"timeout", "error"})
+SESSION_CHARS_PER_TOKEN: Final[float] = 8.0
+NO_MODEL_CALL: Final[str] = (
+    "no model call; the first call must be the full pass with the whole session"
+)
 ROUTES: Final[dict[str, str]] = {
     HARNESS: contract.HARNESS_RUN,
     ESCALATION: contract.ESCALATION_REPAIR,
@@ -396,6 +400,41 @@ class Replayer:
                 key, f"{spent} tokens across the model calls, over {limits.max_total_tokens}"
             )
 
+    def _full_pass(
+        self,
+        result: ReplayResult,
+        item: Item,
+        condition: str,
+        calls: Sequence[Mapping[str, Any]],
+        prompts: Mapping[tuple[str, str, int], str],
+        count_tokens: Callable[[str], int] | None,
+    ) -> None:
+        task = item.task if isinstance(item.task, Mapping) else {}
+        session = len(str(task.get("user") or ""))
+        if not session:
+            return
+        key = (item.item_id, condition)
+        slm = sorted(
+            (c for c in calls if str(c.get("kind", "")) == transcripts.KIND_SLM),
+            key=lambda c: int(c.get("seq") or 0),
+        )
+        if not slm:
+            result.item_failures.setdefault(key, NO_MODEL_CALL)
+            return
+        answered = [c for c in slm if str(c.get("fault") or "") not in NO_REPLY]
+        if not answered:
+            return
+        first = answered[0]
+        prompt = prompts.get((item.item_id, condition, int(first.get("seq") or 0)))
+        counted = count_tokens(prompt) if prompt is not None and count_tokens else 0
+        sent = max(int(first.get("prompt_tokens") or 0), counted)
+        if sent * SESSION_CHARS_PER_TOKEN < session:
+            result.item_failures.setdefault(
+                key,
+                f"the first model call sent {sent} prompt tokens for a {session} character "
+                "session; it must be the full pass with the whole session",
+            )
+
     def _direct(
         self,
         row: Mapping[str, Any],
@@ -565,6 +604,8 @@ class Replayer:
                 else:
                     result.prompts.update({k: v for k, v in prompts.items() if k in keep})
                 self._budget(result, item_id, condition, calls, prompts, count_tokens)
+                if pool == SYSTEM:
+                    self._full_pass(result, item, condition, calls, prompts, count_tokens)
         except SandboxError as exc:
             return result.fail("", 0, f"sandbox: {exc}")
         finally:
