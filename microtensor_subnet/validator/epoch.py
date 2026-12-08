@@ -2073,14 +2073,14 @@ def duplicates_phase(runner: MinerModeRunner, queue: Sequence[str]) -> None:
     for hotkey, model in duplicates.copied_earlier(later, owners, earlier).items():
         zeroed[hotkey] = dict.fromkeys(duplicates.POOLS_OF[duplicates.MODEL], model.label)
     shared = duplicates.shared_harness(entries) if runner.limits.shared_harness_out else {}
-    later = duplicates.later_sharers(
+    sharers = duplicates.later_sharers(
         shared, {hotkey: record.commit_block for hotkey, record in runner.records.items()}
     )
-    for hotkey, first in later.items():
+    for hotkey, first in sharers.items():
         zeroed[hotkey] = dict.fromkeys(duplicates.POOLS_OF[duplicates.HARNESS_PART], first)
     for hotkey, record in runner.records.items():
         record.duplicates = dict(zeroed.get(hotkey) or {})
-        record.shared_harness = [later[hotkey]] if hotkey in later else []
+        record.shared_harness = [sharers[hotkey]] if hotkey in sharers else []
         if record.artifact is None:
             continue
         record.claim = (

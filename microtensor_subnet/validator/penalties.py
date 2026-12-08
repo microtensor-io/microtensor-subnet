@@ -34,10 +34,6 @@ REASONS: Final[dict[str, str]] = {
 }
 
 
-def _number(value: Any) -> bool:
-    return not isinstance(value, bool) and isinstance(value, int | float)
-
-
 @dataclass(frozen=True, slots=True)
 class Policy:
     on: bool = False
@@ -50,12 +46,13 @@ class Policy:
         if not isinstance(block, Mapping):
             return cls()
         share = block.get("row_share_percent")
+        found = DEFAULT_ROW_SHARE
+        if isinstance(share, int | float) and not isinstance(share, bool) and 0 < share <= 100:
+            found = float(share)
         return cls(
             on=True,
             penalised_can_win=block.get("penalised_can_win") is True,
-            row_share_percent=(
-                float(share) if _number(share) and 0 < share <= 100 else DEFAULT_ROW_SHARE
-            ),
+            row_share_percent=found,
         )
 
 
