@@ -172,6 +172,8 @@ def _digests(raw: Any, where: str) -> dict[str, str]:
 
 UNTRACKED_DIRS = frozenset({".git", ".cache"})
 UNTRACKED_FILES = frozenset({".gitattributes", ".complete"})
+BYTECODE_DIR = "__pycache__"
+BYTECODE_SUFFIXES = (".pyc", ".pyo")
 
 
 def sha256_of(path: Path) -> str:
@@ -188,6 +190,8 @@ def untracked(name: str) -> bool:
         parts[0] in UNTRACKED_DIRS
         or name in UNTRACKED_FILES
         or (len(parts) > 1 and parts[0] == contract.SLM_FOLDER)
+        or BYTECODE_DIR in parts
+        or name.endswith(BYTECODE_SUFFIXES)
     )
 
 
