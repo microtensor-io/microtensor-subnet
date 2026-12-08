@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import dataclasses
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
+
+from microtensor_subnet.core.reports import PoolScore
 
 R1: Final[str] = "R1"
 R2: Final[str] = "R2"
@@ -23,6 +26,7 @@ CONFIRMED: Final[str] = "confirmed"
 EVERY_ITEM: Final[str] = "*"
 REASON_LIMIT: Final[int] = 200
 DEFAULT_ROW_SHARE: Final[float] = 2.0
+DEFAULT_SCORE_CUT: Final[float] = 75.0
 MARKER: Final[re.Pattern[str]] = re.compile(r"<\|[^|<>\s]{1,64}\|>")
 REASONS: Final[dict[str, str]] = {
     R1: "the model did not get the whole session in the first call",
@@ -39,6 +43,7 @@ class Policy:
     on: bool = False
     penalised_can_win: bool = False
     row_share_percent: float = DEFAULT_ROW_SHARE
+    score_cut_percent: float = DEFAULT_SCORE_CUT
 
     @classmethod
     def from_definition(cls, definition: Mapping[str, Any] | None) -> Policy:
@@ -49,11 +54,28 @@ class Policy:
         found = DEFAULT_ROW_SHARE
         if isinstance(share, int | float) and not isinstance(share, bool) and 0 < share <= 100:
             found = float(share)
+        cut = block.get("score_cut_percent")
+        kept = DEFAULT_SCORE_CUT
+        if isinstance(cut, int | float) and not isinstance(cut, bool) and 0 <= cut <= 100:
+            kept = float(cut)
         return cls(
             on=True,
             penalised_can_win=block.get("penalised_can_win") is True,
             row_share_percent=found,
+            score_cut_percent=kept,
         )
+
+
+def cut_scores(scores: Sequence[PoolScore], percent: float) -> list[PoolScore]:
+    keep = max(0.0, 1.0 - percent / 100.0)
+    return [
+        dataclasses.replace(
+            found,
+            score=round(found.score * keep, 6),
+            detail={**found.detail, "penalty_cut_percent": percent},
+        )
+        for found in scores
+    ]
 
 
 def stop_changed(sent: Any, arena: Iterable[str]) -> bool:

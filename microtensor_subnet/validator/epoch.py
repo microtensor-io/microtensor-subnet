@@ -1323,8 +1323,11 @@ def note_verdict(runner: MinerModeRunner, record: MinerRecord) -> None:
         banned=fraud,
     )
     if not record.failure:
-        verdict.score_after = overall(record.scores)
         verdict.score_before = overall(before_scores(runner, record))
+        if verdict.tier == penalties.PENALISED and policy.score_cut_percent > 0:
+            record.scores = penalties.cut_scores(record.scores, policy.score_cut_percent)
+            verdict.why.append(f"the entry keeps {100 - policy.score_cut_percent:g}% of its score")
+        verdict.score_after = overall(record.scores)
     runner.verdicts[record.hotkey] = verdict
 
 
