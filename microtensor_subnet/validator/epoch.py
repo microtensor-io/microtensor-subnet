@@ -45,6 +45,7 @@ from microtensor_subnet.validator import (
     report,
     score,
     spotcheck,
+    template_files,
     transcripts,
 )
 from microtensor_subnet.validator import replay as replaying
@@ -123,6 +124,7 @@ class MinerRecord:
     cleared: bool = False
     shared: set[str] = field(default_factory=set)
     duplicates: dict[str, str] = field(default_factory=dict)
+    shared_harness: list[str] = field(default_factory=list)
     over_limits: dict[str, str] = field(default_factory=dict)
     file_issue: str = ""
     memory_bytes: int = 0
@@ -1024,10 +1026,16 @@ def parts_entry(hotkey: str, entry: Mapping[str, Any]) -> duplicates.Entry:
         for name, digest in _files_of(entry, ARTIFACT_DIR).items()
         if name.startswith(f"{ROUTER}/")
     }
+    harness = {
+        name: digest
+        for name, digest in _files_of(entry, ARTIFACT_DIR).items()
+        if not _is_weight(name)
+    }
     return duplicates.Entry(
         hotkey=hotkey,
         weights_sha256=str(entry.get("weights_sha256") or "") if has_weights else "",
         router_sha256=weight_digest(router_files),
+        harness_sha256=duplicates.harness_sha256(harness, template_files.TEMPLATE_FILES),
     )
 
 
@@ -1863,7 +1871,7 @@ def miner_mode_scores(runner: MinerModeRunner, record: MinerRecord) -> list[Pool
     for pool, reason in record.over_limits.items():
         found[pool] = zero_score(found.get(pool), pool, reason)
     for pool, earlier in record.duplicates.items():
-        reason = f"duplicates the earlier submission by {earlier}"
+        reason = duplicate_reason(record, earlier)
         found[pool] = zero_score(found.get(pool), pool, reason)
     ordered = [found[pool] for pool in pools.POOLS if pool in found]
     for pool, reason in runner.no_reference.items():
@@ -1933,6 +1941,12 @@ def outputs_checked(spot: spotcheck.SpotCheck | None, outputs: Mapping[str, Sequ
     return any(item_id in outputs for item_id, _ in spot.timing)
 
 
+def duplicate_reason(record: MinerRecord, earlier: str) -> str:
+    if record.shared_harness:
+        return f"shares its harness with {', '.join(record.shared_harness)}"
+    return f"duplicates the earlier submission by {earlier}"
+
+
 def duplicates_phase(runner: MinerModeRunner, queue: Sequence[str]) -> None:
     entries: list[duplicates.Entry] = []
     for hotkey in queue:
@@ -1952,12 +1966,16 @@ def duplicates_phase(runner: MinerModeRunner, queue: Sequence[str]) -> None:
     later = [e for e in entries if e.hotkey not in zeroed]
     for hotkey, model in duplicates.copied_earlier(later, owners, earlier).items():
         zeroed[hotkey] = dict.fromkeys(duplicates.POOLS_OF[duplicates.MODEL], model.label)
+    shared = duplicates.shared_harness(entries) if runner.limits.shared_harness_out else {}
+    for hotkey, others in shared.items():
+        zeroed[hotkey] = dict.fromkeys(duplicates.POOLS_OF[duplicates.HARNESS_PART], others[0])
     for hotkey, record in runner.records.items():
         record.duplicates = dict(zeroed.get(hotkey) or {})
+        record.shared_harness = list(shared.get(hotkey) or [])
         if record.artifact is None:
             continue
         record.claim = (
-            f"duplicates the earlier submission by {next(iter(record.duplicates.values()))}"
+            duplicate_reason(record, next(iter(record.duplicates.values())))
             if record.duplicates
             else ""
         )

@@ -88,6 +88,7 @@ ignore = [
 "microtensor_subnet/serving/audit.py" = ["S310"]
 "microtensor_subnet/validator/rerun/podworker.py" = ["S310", "A002"]
 "microtensor_subnet/harness/chat_template.py" = ["S701"]
+"scripts/template_files.py" = ["S603", "S607"]
 "scripts/train_specialist.py" = ["S311"]
 "tests/*" = ["S", "PLR2004"]
 "scripts/optimise_harness.py" = ["S311"]

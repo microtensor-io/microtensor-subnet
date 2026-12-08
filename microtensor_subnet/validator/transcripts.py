@@ -340,6 +340,7 @@ def system_run(
         if item is None:
             continue
         cost, relay_cost, relay_latency = _cost(row, token_price)
+        cost += replay.extra_cost_micros.get((item.item_id, condition), 0)
         tokens_in, tokens_out = tokens_of(row)
         output = row.get("output")
         route = str(output.get("route", "")) if isinstance(output, Mapping) else ""

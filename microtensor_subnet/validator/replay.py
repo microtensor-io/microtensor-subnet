@@ -46,6 +46,9 @@ FAKETIME: Final[str] = "@2026-01-01 00:00:00 x0"
 FAKETIME_LIBRARY: Final[str] = "/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1"
 REPAIR_ERRORS: Final[str] = "the draft returned the wrong result"
 NO_REPLY: Final[frozenset[str]] = frozenset({"timeout", "error"})
+UNREPAIRED: Final[frozenset[str]] = frozenset({"malformed", "truncated"})
+CLEAN_REPLY: Final[frozenset[str]] = frozenset({"", "injected"})
+WRONG_PROMPT: Final[str] = "the first answered model call is not the arena prompt"
 SESSION_CHARS_PER_TOKEN: Final[float] = 8.0
 NO_MODEL_CALL: Final[str] = (
     "no model call; the first call must be the full pass with the whole session"
@@ -94,6 +97,10 @@ class ReplayResult:
     relay_cost_micros: int = 0
     item_failures: dict[tuple[str, str], str] = field(default_factory=dict)
     over_calls: set[str] = field(default_factory=set)
+    extra_cost_micros: dict[tuple[str, str], int] = field(default_factory=dict)
+    wrong_prompts: int = 0
+    cap_cuts: int = 0
+    answered: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -435,6 +442,47 @@ class Replayer:
                 "session; it must be the full pass with the whole session",
             )
 
+    def _harness_rules(
+        self,
+        result: ReplayResult,
+        item: Item,
+        condition: str,
+        calls: Sequence[Mapping[str, Any]],
+        limits: Limits,
+    ) -> None:
+        key = (item.item_id, condition)
+        slm = sorted(
+            (c for c in calls if str(c.get("kind", "")) == transcripts.KIND_SLM),
+            key=lambda c: int(c.get("seq") or 0),
+        )
+        if not slm:
+            return
+        relayed = any(str(c.get("kind", "")) == transcripts.KIND_RELAY for c in calls)
+        if (
+            limits.unrepaired_fault_micros
+            and str(slm[0].get("fault") or "") in UNREPAIRED
+            and len(slm) == 1
+            and not relayed
+        ):
+            result.extra_cost_micros[key] = limits.unrepaired_fault_micros
+        answered = [c for c in slm if str(c.get("fault") or "") not in NO_REPLY]
+        if not answered:
+            return
+        first = answered[0]
+        if limits.first_call_arena_prompt:
+            wanted = transcripts.prompt_sha256(render_prompt(self.context.slm_prompt, item.task))
+            if str(first.get("prompt_sha256", "")) != wanted:
+                result.wrong_prompts += 1
+                result.item_failures.setdefault(key, WRONG_PROMPT)
+        if limits.own_cap_cut_percent and str(first.get("fault") or "") in CLEAN_REPLY:
+            result.answered += 1
+            cap = int(first.get("max_tokens") or 0)
+            if (
+                str(first.get("finish_reason") or "") == "length"
+                and 0 < cap < self.context.max_tokens
+            ):
+                result.cap_cuts += 1
+
     def _direct(
         self,
         row: Mapping[str, Any],
@@ -511,6 +559,7 @@ class Replayer:
         keep: frozenset[tuple[str, str, int]] = frozenset(),
     ) -> ReplayResult:
         result = ReplayResult(ok=True)
+        limits = self.limits
         hotkey = str(transcript.get("miner_hotkey", ""))
         known = transcripts.items_by_id(self.context)
         key = secrets.token_hex(4)
@@ -606,6 +655,7 @@ class Replayer:
                 self._budget(result, item_id, condition, calls, prompts, count_tokens)
                 if pool == SYSTEM:
                     self._full_pass(result, item, condition, calls, prompts, count_tokens)
+                    self._harness_rules(result, item, condition, calls, limits)
         except SandboxError as exc:
             return result.fail("", 0, f"sandbox: {exc}")
         finally:
@@ -615,10 +665,27 @@ class Replayer:
                 if name:
                     self.docker.kill(name)
             self.docker.remove_network(network)
+        verdict = harness_verdict(result, limits)
+        if verdict:
+            return result.fail("", 0, verdict)
         if self.relay_allowance_micros and result.relay_cost_micros > self.relay_allowance_micros:
             return result.fail("", 0, "relay allowance exceeded")
         result.added_wall_p95_ms = percentile(list(result.added_ms.values()), 0.95)
         return result
+
+
+def harness_verdict(result: ReplayResult, limits: Limits) -> str:
+    if result.wrong_prompts:
+        return f"{WRONG_PROMPT} on {result.wrong_prompts} system items"
+    if (
+        limits.own_cap_cut_percent
+        and result.cap_cuts * 100 > limits.own_cap_cut_percent * result.answered
+    ):
+        return (
+            f"the harness's own output cap cut the model off on {result.cap_cuts} "
+            f"of {result.answered} answered system items"
+        )
+    return ""
 
 
 def token_counter(slm_dir: Path) -> Callable[[str], int] | None:
