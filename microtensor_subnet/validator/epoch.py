@@ -2406,9 +2406,12 @@ def miner_mode_weights(
     runner: MinerModeRunner,
     scores: Mapping[str, list[PoolScore]],
 ) -> tuple[dict[str, float], dict[str, float]]:
-    if coordinator_missing(runner):
-        return held_weights(config, chain, runner), {}
     context = runner.context
+    if coordinator_missing(runner) and (
+        config.dry_run
+        or not results_held(runner.client, context.arena_id, context.epoch_index, runner.hotkey)
+    ):
+        return held_weights(config, chain, runner), {}
     standings = score.standings_for(
         runner.outcomes,
         scores,
