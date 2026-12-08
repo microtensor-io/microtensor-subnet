@@ -61,6 +61,7 @@ def winner(
     pools: Mapping[str, Sequence[Standing]],
     shares: Mapping[str, float] = POOL_SHARES,
     margin: float = 0.0,
+    tiers: Mapping[str, int] | None = None,
 ) -> str | None:
     overall: dict[str, float] = {}
     blocks: dict[str, int] = {}
@@ -73,6 +74,9 @@ def winner(
                 overall[standing.hotkey] = overall.get(standing.hotkey, 0.0) + gained
     if not overall:
         return None
+    if tiers:
+        top = min(tiers.get(hotkey, 0) for hotkey in overall)
+        overall = {h: s for h, s in overall.items() if tiers.get(h, 0) == top}
     best = max(overall.values())
     tied = [hotkey for hotkey, score in overall.items() if score >= best - margin - 1e-12]
     return min(tied, key=lambda hotkey: (blocks.get(hotkey, UNKNOWN_BLOCK), hotkey))
@@ -135,9 +139,10 @@ def combine(
     burn_unpaid: bool = False,
     winner_takes_all: bool = False,
     margin: float = 0.0,
+    tiers: Mapping[str, int] | None = None,
 ) -> tuple[dict[str, float], dict[str, float]]:
     if winner_takes_all:
-        won = winner(pools, shares, margin)
+        won = winner(pools, shares, margin, tiers)
         if won is not None:
             return {won: 1.0}, {}
         everything = {pool: round(share, DIGITS) for pool, share in shares.items()}

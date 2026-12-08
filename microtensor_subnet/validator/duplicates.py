@@ -34,6 +34,7 @@ SKETCH_SIMILARITY: Final[float] = 0.9
 SAME_OUTPUTS: Final[float] = 0.95
 MIN_COMMON_ITEMS: Final[int] = 20
 
+UNKNOWN_BLOCK: Final[int] = 2**62
 EARLIER_TREE: Final[str] = "earlier"
 EARLIER_FILE: Final[str] = "models.json"
 
@@ -306,6 +307,19 @@ def shared_harness(entries: Sequence[Entry]) -> dict[str, list[str]]:
         log.info("%s share one harness", ", ".join(members))
         for hotkey in members:
             found[hotkey] = [other for other in members if other != hotkey]
+    return found
+
+
+def later_sharers(shared: Mapping[str, Sequence[str]], blocks: Mapping[str, int]) -> dict[str, str]:
+    def order(hotkey: str) -> tuple[int, str]:
+        block = int(blocks.get(hotkey) or 0)
+        return (block if block > 0 else UNKNOWN_BLOCK, hotkey)
+
+    found: dict[str, str] = {}
+    for hotkey, others in shared.items():
+        first = min([hotkey, *others], key=order)
+        if first != hotkey:
+            found[hotkey] = first
     return found
 
 

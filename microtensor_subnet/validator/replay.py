@@ -17,7 +17,7 @@ import httpx
 from microtensor_subnet.artifact import contract
 from microtensor_subnet.core.items import Item
 from microtensor_subnet.scoring.stats import percentile
-from microtensor_subnet.validator import transcripts
+from microtensor_subnet.validator import penalties, transcripts
 from microtensor_subnet.validator.context import (
     ESCALATION,
     HARNESS,
@@ -48,7 +48,10 @@ REPAIR_ERRORS: Final[str] = "the draft returned the wrong result"
 NO_REPLY: Final[frozenset[str]] = frozenset({"timeout", "error"})
 UNREPAIRED: Final[frozenset[str]] = frozenset({"malformed", "truncated"})
 CLEAN_REPLY: Final[frozenset[str]] = frozenset({"", "injected"})
-WRONG_PROMPT: Final[str] = "the first answered model call is not the arena prompt"
+WRONG_PROMPT: Final[str] = (
+    "the first answered model call is not the arena prompt with the arena stop strings"
+)
+CAP_CUT: Final[str] = "the harness's own output cap cut the model off"
 SESSION_CHARS_PER_TOKEN: Final[float] = 8.0
 NO_MODEL_CALL: Final[str] = (
     "no model call; the first call must be the full pass with the whole session"
@@ -98,8 +101,9 @@ class ReplayResult:
     item_failures: dict[tuple[str, str], str] = field(default_factory=dict)
     over_calls: set[str] = field(default_factory=set)
     extra_cost_micros: dict[tuple[str, str], int] = field(default_factory=dict)
-    wrong_prompts: int = 0
-    cap_cuts: int = 0
+    row_codes: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    system_rows: set[tuple[str, str]] = field(default_factory=set)
+    penalty_failures: set[tuple[str, str]] = field(default_factory=set)
     answered: int = 0
 
     def to_dict(self) -> dict[str, Any]:
@@ -123,6 +127,12 @@ class ReplayResult:
         row = self.tokens.setdefault(condition, {"in": 0, "out": 0})
         row["in"] += tokens_in
         row["out"] += tokens_out
+
+    def mark(self, key: tuple[str, str], code: str, reason: str = "") -> None:
+        self.row_codes.setdefault(key, set()).add(code)
+        if reason and key not in self.item_failures:
+            self.item_failures[key] = reason
+            self.penalty_failures.add(key)
 
 
 @dataclass(slots=True)
@@ -426,7 +436,7 @@ class Replayer:
             key=lambda c: int(c.get("seq") or 0),
         )
         if not slm:
-            result.item_failures.setdefault(key, NO_MODEL_CALL)
+            result.mark(key, penalties.R1, NO_MODEL_CALL)
             return
         answered = [c for c in slm if str(c.get("fault") or "") not in NO_REPLY]
         if not answered:
@@ -436,8 +446,9 @@ class Replayer:
         counted = count_tokens(prompt) if prompt is not None and count_tokens else 0
         sent = max(int(first.get("prompt_tokens") or 0), counted)
         if sent * SESSION_CHARS_PER_TOKEN < session:
-            result.item_failures.setdefault(
+            result.mark(
                 key,
+                penalties.R1,
                 f"the first model call sent {sent} prompt tokens for a {session} character "
                 "session; it must be the full pass with the whole session",
             )
@@ -465,15 +476,17 @@ class Replayer:
             and not relayed
         ):
             result.extra_cost_micros[key] = limits.unrepaired_fault_micros
+            result.mark(key, penalties.R6)
         answered = [c for c in slm if str(c.get("fault") or "") not in NO_REPLY]
         if not answered:
             return
         first = answered[0]
         if limits.first_call_arena_prompt:
             wanted = transcripts.prompt_sha256(render_prompt(self.context.slm_prompt, item.task))
-            if str(first.get("prompt_sha256", "")) != wanted:
-                result.wrong_prompts += 1
-                result.item_failures.setdefault(key, WRONG_PROMPT)
+            if str(first.get("prompt_sha256", "")) != wanted or penalties.stop_changed(
+                first.get("stop"), self.context.stop
+            ):
+                result.mark(key, penalties.R2, WRONG_PROMPT)
         if limits.own_cap_cut_percent and str(first.get("fault") or "") in CLEAN_REPLY:
             result.answered += 1
             cap = int(first.get("max_tokens") or 0)
@@ -481,7 +494,7 @@ class Replayer:
                 str(first.get("finish_reason") or "") == "length"
                 and 0 < cap < self.context.max_tokens
             ):
-                result.cap_cuts += 1
+                result.mark(key, penalties.R4, CAP_CUT)
 
     def _direct(
         self,
@@ -654,6 +667,7 @@ class Replayer:
                     result.prompts.update({k: v for k, v in prompts.items() if k in keep})
                 self._budget(result, item_id, condition, calls, prompts, count_tokens)
                 if pool == SYSTEM:
+                    result.system_rows.add((item.item_id, condition))
                     self._full_pass(result, item, condition, calls, prompts, count_tokens)
                     self._harness_rules(result, item, condition, calls, limits)
         except SandboxError as exc:
@@ -665,27 +679,10 @@ class Replayer:
                 if name:
                     self.docker.kill(name)
             self.docker.remove_network(network)
-        verdict = harness_verdict(result, limits)
-        if verdict:
-            return result.fail("", 0, verdict)
         if self.relay_allowance_micros and result.relay_cost_micros > self.relay_allowance_micros:
             return result.fail("", 0, "relay allowance exceeded")
         result.added_wall_p95_ms = percentile(list(result.added_ms.values()), 0.95)
         return result
-
-
-def harness_verdict(result: ReplayResult, limits: Limits) -> str:
-    if result.wrong_prompts:
-        return f"{WRONG_PROMPT} on {result.wrong_prompts} system items"
-    if (
-        limits.own_cap_cut_percent
-        and result.cap_cuts * 100 > limits.own_cap_cut_percent * result.answered
-    ):
-        return (
-            f"the harness's own output cap cut the model off on {result.cap_cuts} "
-            f"of {result.answered} answered system items"
-        )
-    return ""
 
 
 def token_counter(slm_dir: Path) -> Callable[[str], int] | None:

@@ -40,6 +40,7 @@ from microtensor_subnet.validator import (
     compress,
     duplicates,
     items,
+    penalties,
     progress,
     provenance,
     report,
@@ -679,6 +680,14 @@ class MinerModeRunner:
     baseline_slm: SlmRun | None = None
     baseline_loaded: bool = False
     baseline_weights: str | None = None
+    reviews: dict[str, penalties.Review] = field(default_factory=dict)
+    verdicts: dict[str, penalties.Verdict] = field(default_factory=dict)
+    plain_systems: dict[str, Any] = field(default_factory=dict)
+    unzeroed: dict[str, dict[str, PoolScore]] = field(default_factory=dict)
+
+    @property
+    def policy(self) -> penalties.Policy:
+        return penalties.Policy.from_definition(self.context.definition)
 
     @property
     def evaluation(self) -> dict[str, Any]:
@@ -1226,6 +1235,99 @@ def prepare_miner(runner: MinerModeRunner, hotkey: str, replayer: replaying.Repl
         drop_weights(slm_dir)
 
 
+def outcome_of(
+    runner: MinerModeRunner,
+    hotkey: str,
+    record: MinerRecord,
+    result: replaying.ReplayResult,
+) -> ArtifactOutcome:
+    artifact = record.artifact
+    parameters = artifact.slm_parameters if artifact is not None else 0
+    return transcripts.to_outcome(
+        runner.context,
+        hotkey,
+        runner.miner_transcripts[hotkey],
+        runner.labels,
+        result,
+        parameters=parameters,
+        memory_bytes=record.memory_bytes,
+        token_price=runner.context.token_price(
+            parameters or runner.context.reference.slm_parameters
+        ),
+    )
+
+
+def read_reviews(runner: MinerModeRunner) -> dict[str, penalties.Review]:
+    context = runner.context
+    document = runner.client.document(context.arena_id, context.epoch_index, penalties.REVIEWS)
+    if document is None:
+        return {}
+    items.verify_document(document, runner.server_key)
+    found = penalties.reviews_of(dict(document.get("body") or {}))
+    log.info("%d review outcomes read", len(found))
+    return found
+
+
+def penalised_rows(runner: MinerModeRunner, hotkey: str, result: replaying.ReplayResult) -> None:
+    if not runner.policy.on:
+        return
+    review = runner.reviews.get(hotkey)
+    if review is not None and review.confirmed:
+        for key in result.system_rows:
+            if review.covers(key[0]):
+                result.row_codes.setdefault(key, set()).add(penalties.R3)
+    broken = penalties.broken_items(result.row_codes)
+    for key in sorted(result.system_rows):
+        codes = broken.get(key[0])
+        if codes and key not in result.item_failures:
+            result.item_failures[key] = f"{', '.join(codes)}: the item breaks a harness rule"
+            result.penalty_failures.add(key)
+
+
+def overall(scores: Sequence[PoolScore]) -> float:
+    return sum(
+        pools.POOL_SHARES.get(found.pool, 0.0) * found.score
+        for found in scores
+        if found.eligible and found.score > 0
+    )
+
+
+def before_scores(runner: MinerModeRunner, record: MinerRecord) -> list[PoolScore]:
+    swapped = dict(runner.unzeroed.get(record.hotkey) or {})
+    plain = runner.plain_systems.get(record.hotkey)
+    if plain is not None:
+        rules = score.Rules.from_definition(runner.context.definition)
+        swapped[SYSTEM] = score.system_score(plain, min_items=rules.minimum(SYSTEM))
+    found = [swapped.get(pool_score.pool, pool_score) for pool_score in record.scores]
+    if record.conditions:
+        found = arena_conditions.gate(found, record.conditions)
+    return found
+
+
+def note_verdict(runner: MinerModeRunner, record: MinerRecord) -> None:
+    policy = runner.policy
+    if not policy.on:
+        return
+    fraud = record.failure if record.failure.startswith("fraud:") else ""
+    if record.failure and not fraud:
+        return
+    result = runner.replays.get(record.hotkey) or replaying.ReplayResult(ok=True)
+    verdict = penalties.judge(
+        result.row_codes,
+        system_items=len({item_id for item_id, _ in result.system_rows}),
+        answered=result.answered,
+        cut_percent=runner.limits.own_cap_cut_percent,
+        policy=policy,
+        review=runner.reviews.get(record.hotkey),
+        earlier=(record.claim or penalties.REASONS[penalties.R5]) if record.duplicates else "",
+        banned=fraud,
+    )
+    if not record.failure:
+        verdict.score_after = overall(record.scores)
+        verdict.score_before = overall(before_scores(runner, record))
+    runner.verdicts[record.hotkey] = verdict
+
+
 def grade_miner(runner: MinerModeRunner, hotkey: str) -> ArtifactOutcome | None:
     record = runner.records[hotkey]
     artifact = record.artifact
@@ -1234,18 +1336,19 @@ def grade_miner(runner: MinerModeRunner, hotkey: str) -> ArtifactOutcome | None:
         return None
     runner.reporter.post(hotkey, progress.SCORING)
     kept = runner.outcomes.get(hotkey)
-    outcome = transcripts.to_outcome(
-        runner.context,
-        hotkey,
-        runner.miner_transcripts[hotkey],
-        runner.labels,
-        result,
-        parameters=artifact.slm_parameters,
-        memory_bytes=record.memory_bytes,
-        token_price=runner.context.token_price(
-            artifact.slm_parameters or runner.context.reference.slm_parameters
-        ),
-    )
+    penalised_rows(runner, hotkey, result)
+    outcome = outcome_of(runner, hotkey, record, result)
+    if runner.policy.on and (result.penalty_failures or result.extra_cost_micros):
+        plain = dataclasses.replace(
+            result,
+            item_failures={
+                key: why
+                for key, why in result.item_failures.items()
+                if key not in result.penalty_failures
+            },
+            extra_cost_micros={},
+        )
+        runner.plain_systems[hotkey] = outcome_of(runner, hotkey, record, plain).system
     if kept is not None:
         outcome.provenance = kept.provenance
     runner.outcomes[hotkey] = outcome
@@ -1870,6 +1973,9 @@ def miner_mode_scores(runner: MinerModeRunner, record: MinerRecord) -> list[Pool
     zero_unchecked(runner, record, found)
     for pool, reason in record.over_limits.items():
         found[pool] = zero_score(found.get(pool), pool, reason)
+    runner.unzeroed[record.hotkey] = {
+        pool: found[pool] for pool in record.duplicates if pool in found
+    }
     for pool, earlier in record.duplicates.items():
         reason = duplicate_reason(record, earlier)
         found[pool] = zero_score(found.get(pool), pool, reason)
@@ -1943,7 +2049,7 @@ def outputs_checked(spot: spotcheck.SpotCheck | None, outputs: Mapping[str, Sequ
 
 def duplicate_reason(record: MinerRecord, earlier: str) -> str:
     if record.shared_harness:
-        return f"shares its harness with {', '.join(record.shared_harness)}"
+        return f"shares its harness with {record.shared_harness[0]}, which committed earlier"
     return f"duplicates the earlier submission by {earlier}"
 
 
@@ -1967,11 +2073,14 @@ def duplicates_phase(runner: MinerModeRunner, queue: Sequence[str]) -> None:
     for hotkey, model in duplicates.copied_earlier(later, owners, earlier).items():
         zeroed[hotkey] = dict.fromkeys(duplicates.POOLS_OF[duplicates.MODEL], model.label)
     shared = duplicates.shared_harness(entries) if runner.limits.shared_harness_out else {}
-    for hotkey, others in shared.items():
-        zeroed[hotkey] = dict.fromkeys(duplicates.POOLS_OF[duplicates.HARNESS_PART], others[0])
+    later = duplicates.later_sharers(
+        shared, {hotkey: record.commit_block for hotkey, record in runner.records.items()}
+    )
+    for hotkey, first in later.items():
+        zeroed[hotkey] = dict.fromkeys(duplicates.POOLS_OF[duplicates.HARNESS_PART], first)
     for hotkey, record in runner.records.items():
         record.duplicates = dict(zeroed.get(hotkey) or {})
-        record.shared_harness = list(shared.get(hotkey) or [])
+        record.shared_harness = [later[hotkey]] if hotkey in later else []
         if record.artifact is None:
             continue
         record.claim = (
@@ -2321,8 +2430,22 @@ def miner_mode_weights(
                 ", ".join(sorted(later)),
             )
             standings = pools.without(standings, later)
+    policy = runner.policy
+    tiers: dict[str, int] | None = None
+    if policy.on:
+        out = penalties.out_of_running(runner.verdicts, policy)
+        if out:
+            log.warning(
+                "%d entries cannot win under the penalty rules: %s",
+                len(out),
+                ", ".join(sorted(out)),
+            )
+            standings = pools.without(standings, out)
+        tiers = penalties.tier_ranks(runner.verdicts)
     burn_to = (
-        _owner(chain) if score.Rules.from_definition(context.definition).burn_empty_pools else ""
+        _owner(chain)
+        if policy.on or score.Rules.from_definition(context.definition).burn_empty_pools
+        else ""
     )
     schedule, burn_unpaid = pools.schedule_of(context.definition)
     winner_takes_all, margin = pools.winner_rule(context.definition)
@@ -2333,6 +2456,7 @@ def miner_mode_weights(
         burn_unpaid=burn_unpaid,
         winner_takes_all=winner_takes_all,
         margin=margin,
+        tiers=tiers,
     )
     if weights and not config.dry_run:
         state = state_dir(config.home, config.chain.network, config.chain.netuid)
@@ -2454,6 +2578,9 @@ def miner_mode_report(
         spot = runner.spot_checks.get(hotkey)
         row["transcript_sha256"] = runner.transcript_shas.get(hotkey, "")
         row["replay"] = replay.to_dict() if replay is not None else None
+        verdict = runner.verdicts.get(hotkey)
+        if verdict is not None:
+            row["penalty"] = verdict.wire()
         row["spot_check"] = spot.to_dict() if spot is not None else None
         row["canary"] = dict(runner.canaries.get(hotkey) or {"checked": 0, "hits": 0})
         row["spot_failure"] = runner.spot_failures.get(hotkey, "")
@@ -2513,7 +2640,7 @@ def run_miner_mode_epoch(
     if not miner_mode_definition(context.definition):
         raise EpochError(f"arena {config.arena_id} is not in miner evaluation mode")
     reporter = progress.Reporter(
-        client, config.arena_id, context.epoch_index, enabled=not config.dry_run
+        client, config.arena_id, context.epoch_index, enabled=config.progress and not config.dry_run
     )
     try:
         held, spec_digest = epoch_conditions(client, context)
@@ -2546,6 +2673,8 @@ def run_miner_mode_epoch(
     runner.spec_digest = spec_digest
     failures: dict[str, str] = {}
     try:
+        if runner.policy.on:
+            runner.reviews = read_reviews(runner)
         queue = ordered_miners(runner)
         log.info(
             "epoch %d: %d mirrored miners, %d receipts, profile %s",
@@ -2584,6 +2713,11 @@ def run_miner_mode_epoch(
                 except Exception as exc:
                     record.failure = f"scoring: {exc}"
                     log.warning("%s scoring failed: %s", miner, exc)
+            try:
+                note_verdict(runner, record)
+            except Exception as exc:
+                record.failure = record.failure or f"penalties: {exc}"
+                log.warning("%s penalties failed: %s", miner, exc)
             post_miner_mode_result(runner, record)
             save_miner_mode_record(runner, record)
             _remove(runner.miner_dir(miner))
