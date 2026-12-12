@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from microtensor_subnet.chain.wallet import sign_bytes, verify_bytes
+from microtensor_subnet.core import vision
 
 VERSION: Final[str] = "t1"
 FLOAT_DECIMALS: Final[int] = 6
@@ -36,6 +37,7 @@ REQUIRED: Final[tuple[str, ...]] = (
     "items",
 )
 ITEM_REQUIRED: Final[tuple[str, ...]] = ("item_id", "pool", "condition", "seed", "calls", "output")
+IMAGE_SHAS: Final[str] = "image_sha256"
 SLM_FIELDS: Final[tuple[str, ...]] = (
     "prompt_sha256",
     "prompt_tokens",
@@ -144,8 +146,9 @@ def slm_call(
     ttft_ms: float = 0.0,
     total_ms: float = 0.0,
     fault: str = "",
+    images: Sequence[str] = (),
 ) -> dict[str, Any]:
-    return {
+    found: dict[str, Any] = {
         "seq": seq,
         "kind": SLM,
         "prompt_sha256": prompt_sha256(prompt),
@@ -161,6 +164,20 @@ def slm_call(
         "total_ms": float(total_ms),
         "fault": fault,
     }
+    if images:
+        found[IMAGE_SHAS] = [image_sha(image) for image in images]
+    return found
+
+
+def image_sha(image: str) -> str:
+    try:
+        return vision.image_sha256(image)
+    except vision.VisionError:
+        return ""
+
+
+def call_images(call: Mapping[str, Any]) -> list[str]:
+    return [str(sha) for sha in call.get(IMAGE_SHAS) or []]
 
 
 def tool_call(

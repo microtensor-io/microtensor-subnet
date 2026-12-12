@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import httpx
 
 from microtensor_subnet.artifact import contract
-from microtensor_subnet.core import transcript
+from microtensor_subnet.core import transcript, vision
 from microtensor_subnet.validator import receipts
 from microtensor_subnet.validator.relay import RelayAnswer, RelayError, TicketDesk
 from microtensor_subnet.validator.sandbox import tools
@@ -23,7 +23,7 @@ from microtensor_subnet.validator.sandbox.slm import engine_seed
 
 log = logging.getLogger("microtensor_subnet.validator.sandbox.services")
 
-MAX_BODY: Final[int] = 4 * 1024 * 1024
+MAX_BODY: Final[int] = 16 * 1024 * 1024
 UPSTREAM_SECONDS: Final[float] = 600.0
 FAULT_WAIT_SECONDS: Final[float] = 30.0
 ENGINE_SOURCE: Final[str] = "engine"
@@ -45,6 +45,7 @@ FORWARDED_FIELDS: Final[tuple[str, ...]] = (
     "stop",
     "temperature",
     "stream",
+    "images",
 )
 FAULT_STATUS: Final[dict[str, int]] = {"timeout": 504, "error": 500}
 FAULT_BODY: Final[dict[str, bytes]] = {
@@ -115,6 +116,7 @@ def slm_record(
     choices = response.get("choices") or [{}]
     choice = choices[0] if isinstance(choices[0], Mapping) else {}
     usage = response.get("usage") or {}
+    images = request.get("images")
     return transcript.slm_call(
         seq,
         prompt=str(request.get("prompt") or ""),
@@ -123,19 +125,42 @@ def slm_record(
         stop=[str(s) for s in request.get("stop") or []],
         seed=int(request.get("seed") or 0),
         output_tokens=_token_ids(choice),
-        output_text=str(choice.get("text") or ""),
+        output_text=choice_text(choice),
         finish_reason=str(choice.get("finish_reason") or ""),
         ttft_ms=0.0,
         total_ms=spent_ms,
         fault=fault,
+        images=[str(i) for i in images] if isinstance(images, list) else (),
     )
+
+
+def choice_text(choice: Mapping[str, Any]) -> str:
+    message = choice.get("message")
+    if isinstance(message, Mapping):
+        return str(message.get("content") or "")
+    return str(choice.get("text") or "")
+
+
+def request_images(request: Mapping[str, Any]) -> list[str]:
+    images = request.get("images")
+    return [transcript.image_sha(str(i)) for i in images] if isinstance(images, list) else []
+
+
+def upstream(path: str, body: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    images = body.get("images")
+    if not images:
+        return path, engine_body({k: v for k, v in body.items() if k != "images"})
+    if not isinstance(images, list) or not all(isinstance(i, str) for i in images):
+        raise vision.VisionError("images must be a list of base64 strings")
+    plain = engine_body({k: v for k, v in body.items() if k != "images"})
+    return vision.CHAT_PATH, vision.chat_body(str(body.get("prompt") or ""), images, plain)
 
 
 def engine_problem(parsed: Any) -> str:
     choices = parsed.get("choices") if isinstance(parsed, Mapping) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], Mapping):
         return "the engine answered with no choices"
-    if choices[0].get("text") and not _token_ids(choices[0]):
+    if choice_text(choices[0]) and not _token_ids(choices[0]):
         return "the engine answered with text but no token ids"
     return ""
 
@@ -163,6 +188,8 @@ def slm_request_matches(call: Mapping[str, Any], request: Mapping[str, Any]) -> 
         return "slm stop differs"
     if int(call.get("seed") or 0) != int(request.get("seed") or 0):
         return "slm seed differs"
+    if transcript.call_images(call) != request_images(request):
+        return "slm images differ"
     return ""
 
 
@@ -712,15 +739,18 @@ class Services:
                     body["logprobs"] = max(1, int(body.get("logprobs") or 0))
                     body["return_token_ids"] = True
                     body["return_tokens_as_token_ids"] = True
+                try:
+                    target, payload = upstream(path, body)
+                except vision.VisionError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
                 started = time.perf_counter()
                 if recorder is not None:
                     with session.lock:
                         recorder.open_calls += 1
                 try:
                     with httpx.Client(timeout=UPSTREAM_SECONDS) as http:
-                        response = http.post(
-                            session.slm_url.rstrip("/") + path, json=engine_body(body)
-                        )
+                        response = http.post(session.slm_url.rstrip("/") + target, json=payload)
                 except httpx.HTTPError as exc:
                     with session.lock:
                         session.engine_failures += 1

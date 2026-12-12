@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 import httpx
 
 from microtensor_subnet.artifact import contract
+from microtensor_subnet.core import vision
 from microtensor_subnet.core.items import Item
 from microtensor_subnet.scoring.stats import percentile
 from microtensor_subnet.validator import transcripts
@@ -63,7 +64,9 @@ TAP_SECONDS: Final[float] = 330.0
 HOP_HEADERS: Final[frozenset[str]] = frozenset(
     {"connection", "keep-alive", "transfer-encoding", "host", "content-length"}
 )
-MAX_BODY: Final[int] = 4 * 1024 * 1024
+MAX_BODY: Final[int] = 16 * 1024 * 1024
+IMAGE_SHAS: Final[str] = "image_sha256"
+FOREIGN_IMAGE: Final[str] = "a model call sent an image that is not one of the file's pages"
 
 replay_session: Callable[..., Any] = transcripts.resolve(SERVICES_MODULE, "replay_session")
 
@@ -483,6 +486,32 @@ class Replayer:
             ):
                 result.cap_cuts += 1
 
+    def _page_rules(
+        self,
+        result: ReplayResult,
+        item: Item,
+        condition: str,
+        calls: Sequence[Mapping[str, Any]],
+        limits: Limits,
+    ) -> None:
+        task = item.task if isinstance(item.task, Mapping) else {}
+        pages = vision.page_count(task)
+        if not pages:
+            return
+        slm = [c for c in calls if str(c.get("kind", "")) == transcripts.KIND_SLM]
+        per_page = limits.max_model_calls_per_page
+        if per_page and len(slm) > per_page * pages:
+            result.item_failures.setdefault(
+                (item.item_id, condition),
+                f"{len(slm)} model calls for {pages} pages, over {per_page} a page",
+            )
+            return
+        allowed = vision.task_image_shas(task)
+        for call in slm:
+            if any(str(sha) not in allowed for sha in call.get(IMAGE_SHAS) or []):
+                result.item_failures.setdefault((item.item_id, condition), FOREIGN_IMAGE)
+                return
+
     def _direct(
         self,
         row: Mapping[str, Any],
@@ -502,6 +531,9 @@ class Replayer:
         prompt = render_prompt(self.context.slm_prompt, item.task)
         if str(call.get("prompt_sha256", "")) != transcripts.prompt_sha256(prompt):
             return "slm prompt differs"
+        wanted = sorted(vision.task_image_shas(item.task)) if vision.marks(prompt) else []
+        if [str(sha) for sha in call.get(IMAGE_SHAS) or []] != wanted:
+            return "slm images differ"
         if int(call.get("max_tokens") or 0) != self.context.max_tokens:
             return "slm max_tokens differs"
         if [str(s) for s in call.get("stop") or []] != list(self.context.stop):
@@ -656,6 +688,7 @@ class Replayer:
                 if pool == SYSTEM:
                     self._full_pass(result, item, condition, calls, prompts, count_tokens)
                     self._harness_rules(result, item, condition, calls, limits)
+                    self._page_rules(result, item, condition, calls, limits)
         except SandboxError as exc:
             return result.fail("", 0, f"sandbox: {exc}")
         finally:

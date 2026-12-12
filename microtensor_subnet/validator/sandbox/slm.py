@@ -9,7 +9,7 @@ from typing import Any, Final
 import httpx
 
 from microtensor_subnet.artifact import contract
-from microtensor_subnet.core import profiles
+from microtensor_subnet.core import profiles, vision
 
 TIMEOUT_SECONDS: Final[float] = 300.0
 MODEL_NAME: Final[str] = "slm"
@@ -66,8 +66,24 @@ def _ids_from(choice: Mapping[str, Any]) -> list[int]:
 
 def _logprobs_from(choice: Mapping[str, Any]) -> list[float]:
     logprobs = choice.get("logprobs") or {}
-    values = logprobs.get("token_logprobs") if isinstance(logprobs, Mapping) else None
+    if not isinstance(logprobs, Mapping):
+        return []
+    content = logprobs.get("content")
+    if isinstance(content, list):
+        return [
+            float(entry["logprob"])
+            for entry in content
+            if isinstance(entry, Mapping) and entry.get("logprob") is not None
+        ]
+    values = logprobs.get("token_logprobs")
     return [float(v) for v in values or [] if v is not None]
+
+
+def _piece(choice: Mapping[str, Any]) -> str:
+    delta = choice.get("delta")
+    if isinstance(delta, Mapping):
+        return str(delta.get("content") or "")
+    return str(choice.get("text") or "")
 
 
 @dataclass(slots=True)
@@ -91,6 +107,7 @@ class SlmClient:
         stop: Sequence[str] = (),
         seed: int | None = None,
         logprobs: int = 0,
+        images: Sequence[str] = (),
     ) -> Generation:
         body: dict[str, Any] = {
             "model": MODEL_NAME,
@@ -108,6 +125,13 @@ class SlmClient:
             body["logprobs"] = int(logprobs)
             body["return_token_ids"] = True
             body["return_tokens_as_token_ids"] = True
+        path = contract.SLM_COMPLETIONS
+        if images:
+            try:
+                body = vision.chat_body(prompt, images, body)
+            except vision.VisionError as exc:
+                raise SlmError(str(exc)) from exc
+            path = vision.CHAT_PATH
         started = time.perf_counter()
         first: float | None = None
         text: list[str] = []
@@ -119,9 +143,7 @@ class SlmClient:
         try:
             with (
                 httpx.Client(timeout=self.timeout) as http,
-                http.stream(
-                    "POST", self.base_url.rstrip("/") + contract.SLM_COMPLETIONS, json=body
-                ) as response,
+                http.stream("POST", self.base_url.rstrip("/") + path, json=body) as response,
             ):
                 if response.status_code != 200:
                     raise SlmError(f"the model server answered {response.status_code}")
@@ -138,7 +160,7 @@ class SlmClient:
                     if chunk.get("usage"):
                         usage = dict(chunk["usage"])
                     for choice in chunk.get("choices") or []:
-                        piece = str(choice.get("text") or "")
+                        piece = _piece(choice)
                         if piece and first is None:
                             first = time.perf_counter()
                         if piece:
@@ -195,6 +217,7 @@ def vllm_command(
     logprobs: int = 0,
     prefix_caching: bool | None = None,
     tensor_parallel: int = 1,
+    images_per_call: int = 0,
 ) -> list[str]:
     argv = [
         "--model",
@@ -226,6 +249,12 @@ def vllm_command(
         argv.append("--enable-prefix-caching")
     if tensor_parallel > 1:
         argv += ["--tensor-parallel-size", str(tensor_parallel)]
+    if images_per_call:
+        argv += [
+            "--trust-request-chat-template",
+            "--limit-mm-per-prompt",
+            json.dumps({"image": int(images_per_call)}),
+        ]
     return argv
 
 
@@ -236,6 +265,7 @@ def engine_command(
     max_model_len: int,
     memory_share: float = MEMORY_SHARE,
     quantization: str = "",
+    images_per_call: int = 0,
 ) -> list[str]:
     return vllm_command(
         model_dir,
@@ -247,6 +277,7 @@ def engine_command(
         logprobs=1,
         prefix_caching=False,
         tensor_parallel=profiles.tensor_parallel(profile),
+        images_per_call=images_per_call,
     )
 
 

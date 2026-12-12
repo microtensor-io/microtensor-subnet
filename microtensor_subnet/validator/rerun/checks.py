@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Final, cast
 
+from microtensor_subnet.core import vision
 from microtensor_subnet.scoring.stats import percentile
 from microtensor_subnet.validator import transcripts
 from microtensor_subnet.validator.context import SLM, EpochContext, render_prompt
@@ -46,13 +47,21 @@ class Guard:
         self.engine.restart()
 
     def generate(
-        self, prompt: str, *, max_tokens: int, stop: Sequence[str], seed: int
+        self,
+        prompt: str,
+        *,
+        max_tokens: int,
+        stop: Sequence[str],
+        seed: int,
+        images: Sequence[str] = (),
     ) -> Generated:
         while True:
             try:
                 return cast(
                     Generated,
-                    self.engine.generate(prompt, max_tokens=max_tokens, stop=stop, seed=seed),
+                    self.engine.generate(
+                        prompt, max_tokens=max_tokens, stop=stop, seed=seed, images=images
+                    ),
                 )
             except EngineHang:
                 self.hung()
@@ -149,7 +158,11 @@ def _over_budget(generated: Generated, budgets: Mapping[str, Any]) -> bool:
 def _run(guard: Guard, call: Call) -> Generated:
     try:
         return guard.generate(
-            call.prompt, max_tokens=call.max_tokens, stop=call.stop, seed=call.seed
+            call.prompt,
+            max_tokens=call.max_tokens,
+            stop=call.stop,
+            seed=call.seed,
+            images=call.images,
         )
     except SlmError as exc:
         raise EngineError(f"the engine failed on {call.item_id}: {exc}") from exc
@@ -196,7 +209,11 @@ def first_pass(
             return cast(
                 Generated,
                 engine.generate(
-                    call.prompt, max_tokens=call.max_tokens, stop=call.stop, seed=call.seed
+                    call.prompt,
+                    max_tokens=call.max_tokens,
+                    stop=call.stop,
+                    seed=call.seed,
+                    images=call.images,
                 ),
             )
         except EngineHang:
@@ -409,6 +426,7 @@ def time_reference(
                 max_tokens=context.max_tokens,
                 stop=context.stop,
                 seed=int(seeds.get(item.item_id, 0)),
+                images=vision.task_images(item.task) if vision.marks(prompt) else (),
             )
         except SlmError as exc:
             raise EngineError(f"the reference engine failed on {item.item_id}: {exc}") from exc

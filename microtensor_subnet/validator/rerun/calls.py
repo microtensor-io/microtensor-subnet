@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from microtensor_subnet.core import vision
+from microtensor_subnet.core.transcript import call_images
 from microtensor_subnet.validator import transcripts
 from microtensor_subnet.validator.context import SLM, EpochContext, render_prompt
 from microtensor_subnet.validator.sandbox import SandboxError
@@ -44,6 +46,7 @@ class Call:
     seed: int
     claimed: tuple[int, ...]
     claimed_text: str = ""
+    images: tuple[str, ...] = ()
 
     @property
     def prompt_sha256(self) -> str:
@@ -60,6 +63,7 @@ class Call:
             "seed": self.seed,
             "claimed": list(self.claimed),
             "claimed_text": self.claimed_text,
+            "images": list(self.images),
         }
 
     @classmethod
@@ -74,6 +78,7 @@ class Call:
             seed=int(row.get("seed") or 0),
             claimed=tuple(int(t) for t in row.get("claimed") or []),
             claimed_text=str(row.get("claimed_text") or ""),
+            images=tuple(str(image) for image in row.get("images") or []),
         )
 
 
@@ -179,6 +184,13 @@ def paired(
         if prompt is None or transcripts.prompt_sha256(prompt) != call.get("prompt_sha256"):
             skipped += 1
             continue
+        try:
+            images = vision.call_images(
+                prompt, item.task if item is not None else {}, call_images(call)
+            )
+        except vision.VisionError:
+            skipped += 1
+            continue
         found.append(
             Call(
                 item_id=sampled.item_id,
@@ -190,6 +202,7 @@ def paired(
                 seed=int(call.get("seed") or 0),
                 claimed=tuple(int(t) for t in call.get("output_tokens") or []),
                 claimed_text=str(call.get("output_text") or ""),
+                images=images,
             )
         )
     return found, skipped
