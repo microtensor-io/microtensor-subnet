@@ -402,7 +402,7 @@ def text_score(truth: str, output: str) -> float:
     longest = max(len(truth), len(output))
     if longest == 0:
         return 1.0
-    return 1 - Levenshtein.distance(truth, output) / longest
+    return 1 - float(Levenshtein.distance(truth, output)) / longest
 
 
 def order_score(blocks: Sequence[str], output: str) -> float | None:
