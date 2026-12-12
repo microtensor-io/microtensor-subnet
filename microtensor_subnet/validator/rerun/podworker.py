@@ -23,6 +23,17 @@ from pathlib import Path
 from typing import Any, Final
 
 MAX_BODY: Final[int] = 32 * 1024 * 1024
+IMAGE_MARK: Final[str] = "<|vision_start|><|image_pad|><|vision_end|>"
+PNG_HEAD: Final[bytes] = b"\x89PNG"
+RAW_TEMPLATE: Final[str] = (
+    "{%- for message in messages -%}"
+    "{%- if message['content'] is string -%}{{ message['content'] }}"
+    "{%- else -%}{%- for part in message['content'] -%}"
+    "{%- if part['type'] == 'text' -%}{{ part['text'] }}"
+    "{%- else -%}" + IMAGE_MARK + "{%- endif -%}"
+    "{%- endfor -%}{%- endif -%}"
+    "{%- endfor -%}"
+)
 MAX_ACTIVE_CALLS: Final[int] = 64
 MAX_KEPT_TASKS: Final[int] = 2048
 ENGINE_PORT: Final[int] = 8000
@@ -182,13 +193,45 @@ def gpu_bytes(field: str) -> int:
     return int(value) * MIB if value.isdigit() else 0
 
 
+def media_of(image: str) -> str:
+    text = image.strip()
+    if text.startswith("data:"):
+        return text
+    head = base64.b64decode(text[:16] + "=" * (-len(text[:16]) % 4), validate=False)
+    kind = "image/png" if head.startswith(PNG_HEAD) else "image/jpeg"
+    return f"data:{kind};base64,{text}"
+
+
+def chat_request(request: dict[str, Any], images: list[str]) -> dict[str, Any]:
+    pieces = str(request.pop("prompt")).split(IMAGE_MARK)
+    if len(pieces) - 1 != len(images):
+        raise ValueError(f"the prompt holds {len(pieces) - 1} image marks for {len(images)} images")
+    parts: list[dict[str, Any]] = []
+    for index, piece in enumerate(pieces):
+        if piece:
+            parts.append({"type": "text", "text": piece})
+        if index < len(images):
+            parts.append({"type": "image_url", "image_url": {"url": media_of(images[index])}})
+    request["messages"] = [{"role": "user", "content": parts}]
+    request["chat_template"] = RAW_TEMPLATE
+    request["add_generation_prompt"] = False
+    request["continue_final_message"] = False
+    request["logprobs"] = True
+    request["top_logprobs"] = 0
+    return request
+
+
 def ids_from(choice: Mapping[str, Any]) -> list[int]:
     listed = choice.get("token_ids")
     if isinstance(listed, list):
         return [int(t) for t in listed]
     logprobs = choice.get("logprobs") or {}
     found: list[int] = []
-    for token in (logprobs.get("tokens") if isinstance(logprobs, Mapping) else None) or []:
+    tokens = (logprobs.get("tokens") if isinstance(logprobs, Mapping) else None) or []
+    for entry in (logprobs.get("content") if isinstance(logprobs, Mapping) else None) or []:
+        if isinstance(entry, Mapping):
+            tokens.append(entry.get("token"))
+    for token in tokens:
         text = str(token)
         if text.startswith(ID_PREFIX) and text[len(ID_PREFIX) :].isdigit():
             found.append(int(text[len(ID_PREFIX) :]))
@@ -212,6 +255,14 @@ def generate(body: Mapping[str, Any], limit: float) -> dict[str, Any]:
         request["stop"] = stop
     if body.get("seed") is not None:
         request["seed"] = int(body["seed"]) & ENGINE_SEED_MASK
+    images = [str(image) for image in body.get("images") or []]
+    path = "/v1/completions"
+    if images:
+        try:
+            request = chat_request(request, images)
+        except ValueError as exc:
+            return {"state": "error", "reason": str(exc)[:400]}
+        path = "/v1/chat/completions"
     started = time.perf_counter()
     deadline = started + limit
     first: float | None = None
@@ -224,7 +275,7 @@ def generate(body: Mapping[str, Any], limit: float) -> dict[str, Any]:
     try:
         connection.request(
             "POST",
-            "/v1/completions",
+            path,
             body=json.dumps(request).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
@@ -251,7 +302,12 @@ def generate(body: Mapping[str, Any], limit: float) -> dict[str, Any]:
             if chunk.get("usage"):
                 usage = dict(chunk["usage"])
             for choice in chunk.get("choices") or []:
-                piece = str(choice.get("text") or "")
+                delta = choice.get("delta")
+                piece = str(
+                    (delta.get("content") if isinstance(delta, Mapping) else None)
+                    or choice.get("text")
+                    or ""
+                )
                 if piece and first is None:
                     first = time.perf_counter()
                 if piece:

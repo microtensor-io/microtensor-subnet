@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
-from microtensor_subnet.core import profiles
+from microtensor_subnet.core import profiles, vision
 from microtensor_subnet.validator import spotcheck
 from microtensor_subnet.validator.config import EpochConfig
 from microtensor_subnet.validator.context import EpochContext
@@ -285,6 +285,7 @@ class OwnChecks:
             max_model_len=full_length(definition),
             share=self.share,
             model_dir=pod.guest(self.context.reference.slm_dir),
+            images_per_call=vision.images_per_call(definition),
         )
         engine.start()
         try:
@@ -337,6 +338,7 @@ class OwnChecks:
             max_model_len=full_length(definition),
             share=self.share,
             model_dir=pod.guest(job.slm_dir),
+            images_per_call=vision.images_per_call(definition),
         )
         try:
             engine.start()

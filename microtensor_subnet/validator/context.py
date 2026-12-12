@@ -160,6 +160,7 @@ class EpochContext:
                 self.items.databases,
                 task=item.task,
                 judge=self.judge,
+                grading=self.grading,
             )
         except grade.GradeError as exc:
             return grade.Grade(0.0, False, str(exc))

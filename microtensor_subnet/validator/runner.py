@@ -23,7 +23,7 @@ from microtensor_subnet.artifact.validate import (
     manifest_sha256,
     sha256_of,
 )
-from microtensor_subnet.core import profiles, transcript
+from microtensor_subnet.core import profiles, transcript, vision
 from microtensor_subnet.core.items import ItemError, unpack_bundle
 from microtensor_subnet.validator import collect, preflight
 from microtensor_subnet.validator.client import ARENA_NETWORKS, ServerClient, ServerError
@@ -660,6 +660,7 @@ class Session:
                 memory_share=memory_share_of(
                     self.definition, self.profile, self.config.slm_memory_share
                 ),
+                images_per_call=vision.images_per_call(self.definition),
             ),
             engine_env(self.profile),
             float(self.config.slm_ready_seconds),
@@ -700,6 +701,7 @@ class Session:
                         memory_share=memory_share_of(
                             self.definition, self.profile, self.config.slm_memory_share
                         ),
+                        images_per_call=vision.images_per_call(self.definition),
                     ),
                     env=engine_env(self.profile),
                     volumes=compat.plain(self.miner.slm_dir).volumes,
@@ -901,12 +903,18 @@ class Session:
         prompt = render_prompt(slm_prompt_of(self.definition), item.task)
         max_tokens = max_tokens_of(self.definition)
         stop = stop_of(self.definition)
+        images = vision.task_images(item.task) if vision.marks(prompt) else []
         last = ""
         for attempt in range(1, ENGINE_ATTEMPTS + 1):
             client = SlmClient(self.engine_url, timeout=self.config.record_seconds)
             try:
                 found = client.generate(
-                    prompt, max_tokens=max_tokens, stop=stop, seed=item.seed, logprobs=1
+                    prompt,
+                    max_tokens=max_tokens,
+                    stop=stop,
+                    seed=item.seed,
+                    logprobs=1,
+                    images=images,
                 )
                 if found.text and not found.output_tokens:
                     raise SlmError("the engine answered with text but no token ids")
@@ -929,6 +937,7 @@ class Session:
                 finish_reason=found.finish_reason,
                 ttft_ms=found.ttft_ms,
                 total_ms=found.total_ms,
+                images=images,
             )
             return transcript.item_entry(
                 item_id=item.item_id,

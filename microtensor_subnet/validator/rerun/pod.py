@@ -166,6 +166,7 @@ class RemoteEngine:
     vram_peak_bytes: int = 0
     started: bool = False
     model_dir: str = ""
+    images_per_call: int = 0
 
     def _body(self) -> dict[str, Any]:
         body = {
@@ -176,6 +177,7 @@ class RemoteEngine:
                 profile=self.profile,
                 max_model_len=self.max_model_len,
                 memory_share=self.share,
+                images_per_call=self.images_per_call,
             ),
             "env": engine_env(self.profile),
         }
@@ -217,19 +219,24 @@ class RemoteEngine:
         self._wait()
 
     def generate(
-        self, prompt: str, *, max_tokens: int, stop: Sequence[str], seed: int
+        self,
+        prompt: str,
+        *,
+        max_tokens: int,
+        stop: Sequence[str],
+        seed: int,
+        images: Sequence[str] = (),
     ) -> Generated:
-        started = self.client.request(
-            "POST",
-            "/calls",
-            {
-                "prompt": prompt,
-                "max_tokens": int(max_tokens),
-                "stop": [str(s) for s in stop],
-                "seed": int(seed),
-                "limit_seconds": self.call_seconds,
-            },
-        )
+        body: dict[str, Any] = {
+            "prompt": prompt,
+            "max_tokens": int(max_tokens),
+            "stop": [str(s) for s in stop],
+            "seed": int(seed),
+            "limit_seconds": self.call_seconds,
+        }
+        if images:
+            body["images"] = [str(image) for image in images]
+        started = self.client.request("POST", "/calls", body)
         found = self.client.wait_task(str(started["task"]), self.call_seconds + GRACE_SECONDS)
         state = str(found.get("state"))
         if state == "hang":
@@ -261,6 +268,7 @@ def remote_engine(
     share: float,
     call_seconds: float = 0.0,
     model_dir: str = "",
+    images_per_call: int = 0,
 ) -> RemoteEngine:
     return RemoteEngine(
         client=client,
@@ -271,6 +279,7 @@ def remote_engine(
         share=share,
         call_seconds=call_seconds or CALL_SECONDS,
         model_dir=model_dir,
+        images_per_call=images_per_call,
     )
 
 

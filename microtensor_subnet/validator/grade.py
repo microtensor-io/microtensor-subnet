@@ -7,12 +7,13 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from microtensor_subnet.scoring.sql import admissible, rows_key, run_queries
-from microtensor_subnet.validator import compress
+from microtensor_subnet.validator import compress, docparse
 
 SQL_EXECUTION: Final[str] = "sqlite_execution"
 EXACT_TEXT: Final[str] = "exact_text"
 RUBRIC_TEXT: Final[str] = "rubric_text"
 CONTEXT_COMPRESSION: Final[str] = compress.GRADER
+PAGE_PARSING: Final[str] = docparse.GRADER
 WORD = re.compile(r"[A-Za-z][A-Za-z0-9'\-]*")
 FENCE = re.compile(r"^```[A-Za-z]*\s*|\s*```$")
 
@@ -154,7 +155,14 @@ def grade(
     *,
     task: Mapping[str, Any] | None = None,
     judge: compress.Judge | None = None,
+    grading: Mapping[str, Any] | None = None,
 ) -> Grade:
+    if grader == PAGE_PARSING:
+        try:
+            found = docparse.grade(output, label, task or {}, grading)
+        except ValueError as exc:
+            raise GradeError(str(exc)) from exc
+        return Grade(found.score, found.success, found.reason)
     if grader == CONTEXT_COMPRESSION:
         try:
             verdict = compress.grade(output, label, task or {}, judge)

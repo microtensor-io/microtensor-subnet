@@ -1796,7 +1796,11 @@ def apply_conditions(runner: MinerModeRunner, record: MinerRecord) -> None:
     if held is None or submission is None or not record.scores:
         return
     judge = runner.context.judge
-    tools: dict[str, Any] = {"items": transcripts.items_by_id(runner.context)}
+    tools: dict[str, Any] = {
+        "items": transcripts.items_by_id(runner.context),
+        "grading": runner.context.grading,
+        "max_tokens": runner.context.max_tokens,
+    }
     if judge is not None:
         tools["headings"] = judge.headings
         if judge.encode is not None:
