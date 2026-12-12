@@ -86,6 +86,7 @@ class EpochConfig:
     allow_unsandboxed: bool = False
     slm_memory_share: float = 0.0
     dry_run: bool = False
+    progress: bool = True
     item_limit: int = 0
     extra: dict[str, str] = field(default_factory=dict)
 

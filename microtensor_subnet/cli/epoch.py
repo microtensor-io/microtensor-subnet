@@ -145,6 +145,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     _add_profile(run)
     run.add_argument("--item-limit", type=int, default=0, help="development only")
     run.add_argument("--dry-run", action="store_true", help="evaluate and report, set no weights")
+    _add_progress(run)
     add_chain_arguments(run)
     add_common_arguments(run)
     run.set_defaults(handler=_run)
@@ -167,9 +168,17 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="move to the signed validator image each epoch names before scoring it "
         "(env MT_AUTO_UPDATE; on unless set to 0)",
     )
+    loop.add_argument(
+        "--follow-named-image",
+        action=argparse.BooleanOptionalAction,
+        default=os.environ.get("MT_FOLLOW_NAMED_IMAGE", "1").strip().lower() not in OFF,
+        help="skip an epoch that names another validator image when automatic updates are off "
+        "(env MT_FOLLOW_NAMED_IMAGE; on unless set to 0)",
+    )
     loop.add_argument("--once", action="store_true", help="one poll, then exit")
     loop.add_argument("--item-limit", type=int, default=0, help="development only")
     loop.add_argument("--dry-run", action="store_true", help="evaluate and report, set no weights")
+    _add_progress(loop)
     add_chain_arguments(loop)
     add_common_arguments(loop)
     loop.set_defaults(handler=_loop)
@@ -603,6 +612,15 @@ def _add_profile(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_progress(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--progress",
+        action=argparse.BooleanOptionalAction,
+        default=os.environ.get("MT_PROGRESS", "1").strip().lower() not in OFF,
+        help="post each miner's evaluation stage to the server (env MT_PROGRESS; on unless 0)",
+    )
+
+
 def _add_gpu_sharing(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--spot-check-gpus",
@@ -633,7 +651,16 @@ def _settings(args: argparse.Namespace, config: Any) -> EpochConfig:
         concurrency=args.concurrency,
         sandbox_runtime=args.sandbox_runtime,
         dry_run=args.dry_run,
+        progress=bool(getattr(args, "progress", True)),
         item_limit=args.item_limit,
+        extra={
+            key: value
+            for key, value in (
+                ("coordinator_margin_blocks", os.environ.get("MT_COORDINATOR_MARGIN_BLOCKS", "")),
+                ("coordinator_wait_seconds", os.environ.get("MT_COORDINATOR_WAIT_SECONDS", "")),
+            )
+            if value.strip()
+        },
         slm_memory_share=float(getattr(args, "slm_memory_share", 0.0) or 0.0),
         profile=str(getattr(args, "profile", "") or ""),
     )
@@ -711,6 +738,15 @@ def _on_named_release(
     if named is None or updater is None or updater.on(named[1]):
         return True
     image, digest = named
+    if not getattr(args, "follow_named_image", True):
+        log.warning(
+            "epoch %s of %s names %s@%s; scored on this build because MT_FOLLOW_NAMED_IMAGE is 0",
+            index,
+            arena_id,
+            image,
+            digest[:19],
+        )
+        return True
     try:
         helper = updater.switch(image, digest)
     except update.UpdateError as exc:
