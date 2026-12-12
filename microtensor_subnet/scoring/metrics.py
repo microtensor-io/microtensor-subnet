@@ -17,6 +17,7 @@ KINDS: Final[dict[str, tuple[type, ...]]] = {
 PROVIDERS: Final[tuple[str, ...]] = (
     "microtensor_subnet.scoring.standard",
     "microtensor_subnet.validator.compress_metrics",
+    "microtensor_subnet.validator.docparse_metrics",
 )
 
 

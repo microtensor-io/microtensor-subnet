@@ -36,6 +36,8 @@ validator = [
     "psutil>=5.9",
     "asyncssh>=2.14",
     "numpy>=1.26",
+    "rapidfuzz>=3.6",
+    "jsonschema>=4.21",
 ]
 serving = [
     "websockets>=12.0",
@@ -131,6 +133,7 @@ module = [
     "httpx.*",
     "websockets.*",
     "asyncssh.*",
+    "jsonschema.*",
 ]
 ignore_missing_imports = true
 
