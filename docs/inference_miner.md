@@ -44,7 +44,7 @@ Every command below pins the current signed release by digest, never by a tag so
 
 ```bash
 docker run --rm -it -v ~/.bittensor/wallets:/wallets:ro -e MT_WALLET_PATH=/wallets \
-  --entrypoint mt ghcr.io/microtensor-io/validator@sha256:940d8f1ad0e7ded887afee47da2d00bf7b263845ae1c0b9a9f2444ebcff9316d \
+  --entrypoint mt ghcr.io/microtensor-io/validator@sha256:d780a04097eeac32fa190be4fab26bbc33ecb56e22ed52fe4c8b08889995b330 \
   operator register --label "my node" --wallet.name <coldkey> --wallet.hotkey <hotkey>
 ```
 
@@ -52,7 +52,7 @@ While the network asks no collateral, that is all: the answer shows `collateral_
 
 ```bash
 docker run --rm -it -v ~/.bittensor/wallets:/wallets:ro -e MT_WALLET_PATH=/wallets \
-  --entrypoint mt ghcr.io/microtensor-io/validator@sha256:940d8f1ad0e7ded887afee47da2d00bf7b263845ae1c0b9a9f2444ebcff9316d \
+  --entrypoint mt ghcr.io/microtensor-io/validator@sha256:d780a04097eeac32fa190be4fab26bbc33ecb56e22ed52fe4c8b08889995b330 \
   operator collateral --reference <extrinsic hash> --block <block> --wallet.name <coldkey> --wallet.hotkey <hotkey>
 ```
 
@@ -62,7 +62,7 @@ docker run --rm -it -v ~/.bittensor/wallets:/wallets:ro -e MT_WALLET_PATH=/walle
 
 ```bash
 docker run --rm --gpus all --entrypoint mt \
-  ghcr.io/microtensor-io/validator@sha256:940d8f1ad0e7ded887afee47da2d00bf7b263845ae1c0b9a9f2444ebcff9316d operator plan
+  ghcr.io/microtensor-io/validator@sha256:d780a04097eeac32fa190be4fab26bbc33ecb56e22ed52fe4c8b08889995b330 operator plan
 ```
 
 The plan lists the cards it found and reads the public catalogue (`GET /v1/public/inference/catalogue`), then gives each card the model that wants serving most: `wanted` first, then requests in the last hour divided by the cards already holding it, cold models first, held models kept unless something clearly wants serving more. `wanted` is one card when requests arrive and none is online, otherwise the cards needed to bring the model's utilisation above 55% back to 40%. A model whose `vram_gb` exceeds the smallest card is skipped with the reason. `--gpus 0,1` limits the cards; `--gpu-gb` is only read when `nvidia-smi` cannot be asked.
