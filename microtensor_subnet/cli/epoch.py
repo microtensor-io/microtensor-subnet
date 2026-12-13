@@ -56,6 +56,8 @@ from microtensor_subnet.validator.epoch import (
     EpochError,
     burn_for_round,
     end_round_burn,
+    keep_previous_round,
+    keeps_previous,
     kept_rounds,
     miner_mode_definition,
     refresh_weights,
@@ -659,11 +661,12 @@ def _poll_arena(
     if arena is None:
         log.warning("arena %s is unknown to %s", arena_id, args.server)
         return
-    if not miner_mode_definition(dict(arena.get("definition") or {})):
+    definition = dict(arena.get("definition") or {})
+    if not miner_mode_definition(definition):
         log.warning("arena %s carries no evaluation block; skipped", arena_id)
         return
     if index is not None and int(index) not in done:
-        _burn_if_new_round(client, server, state, arena_id, int(index))
+        _burn_if_new_round(client, server, state, arena_id, int(index), definition)
     if current.get("phase") != "settling" or index is None or int(index) in done:
         log.info("block %d: %s epoch %s is %s", block, arena_id, index, current.get("phase"))
         return
@@ -731,9 +734,17 @@ def _on_named_release(
 
 
 def _burn_if_new_round(
-    client: Any, server: ServerClient, state: Path, arena_id: str, index: int
+    client: Any,
+    server: ServerClient,
+    state: Path,
+    arena_id: str,
+    index: int,
+    definition: dict[str, Any],
 ) -> None:
     name = round_name(arena_id, index)
+    if keeps_previous(definition):
+        keep_previous_round(client, state, name)
+        return
     if name in kept_rounds(state):
         return
     batch = dict((server.epoch(arena_id, index) or {}).get("batch") or {})
