@@ -79,6 +79,8 @@ REPORT_FILE: Final[str] = "report.json"
 WEIGHTS_FILE: Final[str] = "weights.json"
 PENDING_FILE: Final[str] = "pending_weights.json"
 BURN_ROUNDS: Final[str] = "burn_rounds"
+HANDOVER: Final[str] = "handover"
+KEEP_PREVIOUS: Final[str] = "keep_previous"
 LEGACY_CHAIN: Final[tuple[str, int]] = ("test", 576)
 WEIGHTS_GAP_BLOCKS: Final[int] = 100
 WEIGHTS_REFRESH_BLOCKS: Final[int] = 300
@@ -2252,6 +2254,19 @@ def burn_for_round(chain: Any, state: Path, name: str) -> bool:
     else:
         log.error("round %s is live but the burn was not sent; it goes again: %s", name, reason)
     return True
+
+
+def keeps_previous(definition: Mapping[str, Any]) -> bool:
+    return definition.get(HANDOVER) == KEEP_PREVIOUS
+
+
+def keep_previous_round(chain: Any, state: Path, name: str) -> bool:
+    with WEIGHTS_LOCK:
+        started = burn_rounds(state)
+    if name not in started or started - {name}:
+        return False
+    log.info("round %s keeps the settled weights: its burn ends", name)
+    return bool(hold_settled(chain, state, (name,)))
 
 
 def refresh_weights(chain: Any, state: Path) -> None:
