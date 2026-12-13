@@ -59,7 +59,12 @@ class Results:
     commit_block: int = 0
 
     def part(self, name: str) -> tuple[Any, ...]:
-        return tuple(self.runs.get(name, ()))
+        if name in self.runs:
+            return tuple(self.runs[name])
+        prefix = f"{name}/"
+        return tuple(
+            run for key in sorted(self.runs) if key.startswith(prefix) for run in self.runs[key]
+        )
 
     def ids(self, name: str) -> set[str]:
         return {str(run.item_id) for run in self.part(name)}
