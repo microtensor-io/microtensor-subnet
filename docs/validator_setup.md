@@ -55,7 +55,7 @@ docker run --rm -it \
   -v /var/lib/microtensor:/var/lib/microtensor \
   -v "$MT_WALLET_DIR":/wallets:ro \
   -e MT_WALLET_PATH=/wallets \
-  --entrypoint mt ghcr.io/microtensor-io/validator@sha256:d780a04097eeac32fa190be4fab26bbc33ecb56e22ed52fe4c8b08889995b330 \
+  --entrypoint mt ghcr.io/microtensor-io/validator@sha256:4a5d653afc872c65dc99844cd54b33b27e278ab34d6ab1a00386ad28ca3994ca \
   epoch register-key --wallet-name "$MT_WALLET_NAME" --wallet-hotkey "$MT_WALLET_HOTKEY" --home /var/lib/microtensor
 ```
 
@@ -66,7 +66,7 @@ docker run --rm -it \
   -v /var/lib/microtensor:/var/lib/microtensor \
   -v "$MT_WALLET_DIR":/wallets:ro \
   -e MT_WALLET_PATH=/wallets \
-  --entrypoint mt ghcr.io/microtensor-io/validator@sha256:d780a04097eeac32fa190be4fab26bbc33ecb56e22ed52fe4c8b08889995b330 \
+  --entrypoint mt ghcr.io/microtensor-io/validator@sha256:4a5d653afc872c65dc99844cd54b33b27e278ab34d6ab1a00386ad28ca3994ca \
   epoch relay-token --wallet-name "$MT_WALLET_NAME" --wallet-hotkey "$MT_WALLET_HOTKEY" --home /var/lib/microtensor
 ```
 
