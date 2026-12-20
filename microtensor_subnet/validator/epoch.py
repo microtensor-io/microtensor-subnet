@@ -47,6 +47,7 @@ from microtensor_subnet.validator import (
     spotcheck,
     template_files,
     transcripts,
+    winners,
 )
 from microtensor_subnet.validator import replay as replaying
 from microtensor_subnet.validator.client import AccessRefused, ServerClient, ServerError
@@ -131,6 +132,7 @@ class MinerRecord:
     file_issue: str = ""
     memory_bytes: int = 0
     conditions: list[arena_conditions.Check] = field(default_factory=list)
+    past_winner: dict[str, Any] = field(default_factory=dict)
 
     def wire(self) -> dict[str, Any]:
         return {
@@ -148,6 +150,7 @@ class MinerRecord:
             "duplicates": dict(self.duplicates),
             "over_limits": dict(self.over_limits),
             "conditions": [check.to_dict() for check in self.conditions],
+            "past_winner": dict(self.past_winner),
         }
 
 
@@ -290,10 +293,13 @@ def cached_bases(config: EpochConfig, context: EpochContext) -> dict[str, Path]:
             "testnet: only the declared bases are fetched and run: %s", ", ".join(sorted(wanted))
         )
         allowed = [b for b in allowed if b in wanted]
+    pins = {str(references.get("slm") or ""): str(references.get("slm_revision") or "")}
+    winner = winners.past_winner(context.definition)
+    if winner is not None and winner.revision:
+        pins.setdefault(winner.model, winner.revision)
     for base in allowed:
         try:
-            pinned_revision = base == references.get("slm") and references.get("slm_revision")
-            found[base] = collect.download(base, str(pinned_revision or "main"), config.cache_dir)
+            found[base] = collect.download(base, pins.get(base) or "main", config.cache_dir)
         except Exception as exc:
             log.warning("base %s could not be fetched: %s", base, exc)
     return found
@@ -681,6 +687,7 @@ class MinerModeRunner:
     baseline_slm: SlmRun | None = None
     baseline_loaded: bool = False
     baseline_weights: str | None = None
+    winner_weights: str | None = None
 
     @property
     def evaluation(self) -> dict[str, Any]:
@@ -1059,6 +1066,44 @@ def model_sketch(runner: MinerModeRunner, hotkey: str, slm_dir: Path, base: str)
         log.warning("%s has no change sketch: %s", hotkey, exc)
 
 
+def past_winner_weights(runner: MinerModeRunner, winner: winners.PastWinner) -> str:
+    if runner.winner_weights is None:
+        try:
+            runner.winner_weights = collect.hub_weights_sha256(
+                winner.model, winner.revision or "main"
+            )
+        except collect.CollectError as exc:
+            log.warning("the past winner's weights hash is unknown: %s", exc)
+            runner.winner_weights = ""
+    return runner.winner_weights
+
+
+def note_past_winner(runner: MinerModeRunner, record: MinerRecord, slm_dir: Path) -> None:
+    winner = winners.past_winner(runner.context.definition)
+    if winner is None:
+        return
+    references = dict(runner.context.definition.get("references") or {})
+    winner_dir = runner.base_dirs.get(winner.model)
+    base_dir = runner.base_dirs.get(str(references.get("slm") or ""))
+    measured: tuple[float, float] | None = None
+    if winner_dir is not None and base_dir is not None:
+        try:
+            measured = duplicates.distances(slm_dir, winner_dir, base_dir)
+        except Exception as exc:
+            log.warning("%s has no distance to the past winner: %s", record.hotkey, exc)
+    else:
+        log.warning("%s has no distance to the past winner: no weights to compare", record.hotkey)
+    record.past_winner = winners.verdict(
+        winner,
+        declared=str(record.provenance.get("declared_base") or ""),
+        weights_sha256=record.weights_digest,
+        winner_sha256=past_winner_weights(runner, winner),
+        measured=measured,
+    )
+    if record.past_winner["unchanged"] or record.past_winner["derived"]:
+        log.info("%s and the past winner %s: %s", record.hotkey, winner.label, record.past_winner)
+
+
 def drop_weights(slm_dir: Path) -> None:
     (slm_dir / ".complete").unlink(missing_ok=True)
     for path in slm_dir.iterdir():
@@ -1221,6 +1266,7 @@ def prepare_miner(runner: MinerModeRunner, hotkey: str, replayer: replaying.Repl
     )
     record.provenance = dict(outcome.provenance)
     model_sketch(runner, hotkey, slm_dir, str(record.provenance.get("declared_base") or ""))
+    note_past_winner(runner, record, slm_dir)
     record.file_issue = checks.file_problem(runner.context, artifact)
     record.memory_bytes = miner_memory(runner, artifact)
     checks.labels(slm_dir)
@@ -1743,6 +1789,40 @@ def baseline_weights(runner: MinerModeRunner) -> str:
     return runner.baseline_weights
 
 
+def loaded_baseline(runner: MinerModeRunner) -> SlmRun | None:
+    if not runner.baseline_loaded:
+        rows = baseline_rows(runner)
+        runner.baseline_slm = (
+            transcripts.reference_slm_run(runner.context, rows, parameters=0, memory_bytes=0)
+            if rows
+            else None
+        )
+        runner.baseline_loaded = True
+    return runner.baseline_slm
+
+
+def past_winner_run(runner: MinerModeRunner, winner: winners.PastWinner) -> SlmRun | None:
+    held = runner.base_slm.get(winner.model)
+    if held is not None:
+        return held
+    conditions = runner.conditions
+    if conditions is None or conditions.model != winner.model or not separate_baseline(runner):
+        return None
+    return loaded_baseline(runner)
+
+
+def past_winner_gate(runner: MinerModeRunner, record: MinerRecord, held: PoolScore) -> PoolScore:
+    winner = winners.past_winner(runner.context.definition)
+    outcome = runner.outcomes.get(record.hotkey)
+    if winner is None or not record.past_winner.get("derived") or outcome is None:
+        return held
+    if outcome.slm is None:
+        return held
+    run = past_winner_run(runner, winner)
+    beats = score.beats_lb(outcome.slm, run) if run is not None else None
+    return winners.gate(held, winner, beats, run.pass_rate if run is not None else 0.0)
+
+
 def baseline_results(runner: MinerModeRunner, hotkey: str) -> Results | None:
     held = runner.conditions
     if held is None:
@@ -1752,15 +1832,7 @@ def baseline_results(runner: MinerModeRunner, hotkey: str) -> Results | None:
             return None
         run: SlmRun | None = scoring_reference(runner, runner.reference_slm, hotkey)
     else:
-        if not runner.baseline_loaded:
-            rows = baseline_rows(runner)
-            runner.baseline_slm = (
-                transcripts.reference_slm_run(runner.context, rows, parameters=0, memory_bytes=0)
-                if rows
-                else None
-            )
-            runner.baseline_loaded = True
-        run = runner.baseline_slm
+        run = loaded_baseline(runner)
     if run is None:
         return None
     return condition_results(
@@ -1869,6 +1941,7 @@ def miner_mode_scores(runner: MinerModeRunner, record: MinerRecord) -> list[Pool
                 max_tokens=runner.context.max_tokens,
             )
         )
+        found[SLM] = past_winner_gate(runner, record, found[SLM])
         if problem:
             found[SLM].detail["reason"] = problem
     if outcome.system is not None:
@@ -1948,6 +2021,8 @@ def outputs_checked(spot: spotcheck.SpotCheck | None, outputs: Mapping[str, Sequ
 
 
 def duplicate_reason(record: MinerRecord, earlier: str) -> str:
+    if record.past_winner.get("unchanged"):
+        return f"submits the past winner {record.past_winner.get('model')} unchanged"
     if record.shared_harness:
         return f"shares its harness with {', '.join(record.shared_harness)}"
     return f"duplicates the earlier submission by {earlier}"
@@ -1975,6 +2050,10 @@ def duplicates_phase(runner: MinerModeRunner, queue: Sequence[str]) -> None:
     shared = duplicates.shared_harness(entries) if runner.limits.shared_harness_out else {}
     for hotkey, others in shared.items():
         zeroed[hotkey] = dict.fromkeys(duplicates.POOLS_OF[duplicates.HARNESS_PART], others[0])
+    for hotkey, record in runner.records.items():
+        if record.past_winner.get("unchanged"):
+            won = str(record.past_winner.get("model") or "")
+            zeroed[hotkey] = dict.fromkeys(duplicates.POOLS_OF[duplicates.MODEL], won)
     for hotkey, record in runner.records.items():
         record.duplicates = dict(zeroed.get(hotkey) or {})
         record.shared_harness = list(shared.get(hotkey) or [])

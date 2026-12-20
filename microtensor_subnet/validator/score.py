@@ -172,6 +172,14 @@ def _outcomes(runs: Sequence[Any]) -> tuple[list[float], list[str]]:
     return [1.0 if r.success else 0.0 for r in runs], [r.family for r in runs]
 
 
+def beats_lb(run: SlmRun, other: SlmRun) -> float:
+    by_item = {r.item_id: r for r in other.runs}
+    theirs = [1.0 if by_item[r.item_id].success else 0.0 for r in run.runs if r.item_id in by_item]
+    mine = [1.0 if r.success else 0.0 for r in run.runs if r.item_id in by_item]
+    families = [r.family for r in run.runs if r.item_id in by_item]
+    return paired_lb(mine, theirs, families).lower_bound if theirs else 0.0
+
+
 def slm_score(
     run: SlmRun,
     reference: SlmRun,
@@ -203,17 +211,7 @@ def slm_score(
     aligned = [1.0 if r.success else 0.0 for r in run.runs if r.item_id in by_item]
     aligned_families = [r.family for r in run.runs if r.item_id in by_item]
     versus_reference = paired_lb(aligned, paired, aligned_families).lower_bound if paired else 0.0
-    beats_base = None
-    if base is not None:
-        base_by_item = {r.item_id: r for r in base.runs}
-        b = [
-            1.0 if base_by_item[r.item_id].success else 0.0
-            for r in run.runs
-            if r.item_id in base_by_item
-        ]
-        a = [1.0 if r.success else 0.0 for r in run.runs if r.item_id in base_by_item]
-        f = [r.family for r in run.runs if r.item_id in base_by_item]
-        beats_base = paired_lb(a, b, f).lower_bound if b else 0.0
+    beats_base = beats_lb(run, base) if base is not None else None
     eligible = passed and n >= min_items and versus_reference > 0
     return PoolScore(
         pool=pools.SLM,
@@ -315,6 +313,7 @@ def standings_for(
                     score=value,
                     eligible=score.eligible,
                     commit_block=commit_blocks.get(hotkey, 0),
+                    contender=score.detail.get("can_win") is not False,
                 )
             )
     return by_pool
