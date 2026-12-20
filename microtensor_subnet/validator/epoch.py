@@ -1879,6 +1879,7 @@ def apply_conditions(runner: MinerModeRunner, record: MinerRecord) -> None:
         tools["headings"] = judge.headings
         if judge.encode is not None:
             tools["tokenize"] = judge.encode
+    tools.update(page_tools(runner, record))
     evidence = Evidence(
         subject=submission,
         baseline=baseline_results(runner, record.hotkey),
@@ -1889,6 +1890,21 @@ def apply_conditions(runner: MinerModeRunner, record: MinerRecord) -> None:
     record.scores = arena_conditions.gate(record.scores, record.conditions)
     if held.rank_metric:
         record.scores = ranked_scores(held, record.scores, Evidence(submission, tools=tools))
+
+
+def page_tools(runner: MinerModeRunner, record: MinerRecord) -> dict[str, Any]:
+    rules = score.Rules.from_definition(runner.context.definition)
+    found: dict[str, Any] = {
+        "twin_rule": {"tolerance": rules.twin_tolerance, "slope": rules.twin_slope}
+    }
+    outcome = runner.outcomes.get(record.hotkey)
+    if outcome is not None and outcome.slm is not None:
+        found["twins"] = tuple(outcome.slm.twins)
+    name = str(record.provenance.get("declared_base") or "")
+    base = runner.base_slm.get(name) if name else None
+    if base is not None:
+        found["declared_base"] = condition_results(base, name=name)
+    return found
 
 
 def ranked_scores(

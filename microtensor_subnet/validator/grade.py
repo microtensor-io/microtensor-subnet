@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from microtensor_subnet.scoring.sql import admissible, rows_key, run_queries
-from microtensor_subnet.validator import compress, docparse
+from microtensor_subnet.validator import compress, docparse, pagescore
 
 SQL_EXECUTION: Final[str] = "sqlite_execution"
 EXACT_TEXT: Final[str] = "exact_text"
@@ -159,7 +159,10 @@ def grade(
 ) -> Grade:
     if grader == PAGE_PARSING:
         try:
-            found = docparse.grade(output, label, task or {}, grading)
+            if pagescore.uses(grading) and not docparse.is_file(label):
+                found = pagescore.grade(output, label, grading)
+            else:
+                found = docparse.grade(output, label, task or {}, grading)
         except ValueError as exc:
             raise GradeError(str(exc)) from exc
         return Grade(found.score, found.success, found.reason)
