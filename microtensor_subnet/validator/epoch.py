@@ -2052,8 +2052,8 @@ def duplicates_phase(runner: MinerModeRunner, queue: Sequence[str]) -> None:
         zeroed[hotkey] = dict.fromkeys(duplicates.POOLS_OF[duplicates.HARNESS_PART], others[0])
     for hotkey, record in runner.records.items():
         if record.past_winner.get("unchanged"):
-            model = str(record.past_winner.get("model") or "")
-            zeroed[hotkey] = dict.fromkeys(duplicates.POOLS_OF[duplicates.MODEL], model)
+            won = str(record.past_winner.get("model") or "")
+            zeroed[hotkey] = dict.fromkeys(duplicates.POOLS_OF[duplicates.MODEL], won)
     for hotkey, record in runner.records.items():
         record.duplicates = dict(zeroed.get(hotkey) or {})
         record.shared_harness = list(shared.get(hotkey) or [])
