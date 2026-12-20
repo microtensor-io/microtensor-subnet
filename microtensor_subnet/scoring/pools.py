@@ -27,6 +27,7 @@ class Standing:
     score: float
     eligible: bool
     commit_block: int
+    contender: bool = True
 
 
 def payout_schedule(
@@ -64,11 +65,12 @@ def winner(
 ) -> str | None:
     overall: dict[str, float] = {}
     blocks: dict[str, int] = {}
+    barred = {s.hotkey for rows in pools.values() for s in rows if not s.contender}
     for pool, share in shares.items():
         for standing in pools.get(pool, ()):
             block = standing.commit_block if standing.commit_block > 0 else UNKNOWN_BLOCK
             blocks[standing.hotkey] = min(blocks.get(standing.hotkey, UNKNOWN_BLOCK), block)
-            if standing.eligible and standing.score > 0:
+            if standing.eligible and standing.score > 0 and standing.hotkey not in barred:
                 gained = share * standing.score
                 overall[standing.hotkey] = overall.get(standing.hotkey, 0.0) + gained
     if not overall:

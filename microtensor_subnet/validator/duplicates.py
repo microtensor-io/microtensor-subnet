@@ -188,6 +188,49 @@ def sketch_weights(model_dir: Path, base_dir: Path) -> list[float] | None:
         return [round(float(value), SKETCH_DIGITS) for value in total / norm]
 
 
+def distances(model_dir: Path, winner_dir: Path, base_dir: Path) -> tuple[float, float] | None:
+    import torch
+
+    trees = [stored_tensors(path) for path in (model_dir, winner_dir, base_dir)]
+    if not all(trees):
+        return None
+    model, winner, base = trees
+    if any(name.endswith(QUANT_SUFFIXES) for tree in trees for name in tree):
+        return None
+    names = [
+        name
+        for name, entry in base.items()
+        if entry.dtype in FLOAT_TYPES
+        and all(
+            name in tree and tree[name].shape == entry.shape and tree[name].dtype in FLOAT_TYPES
+            for tree in (model, winner)
+        )
+    ]
+    total = sum(entry.elements for entry in base.values() if entry.dtype in FLOAT_TYPES)
+    if not total or sum(base[name].elements for name in names) / total < MIN_COVERAGE:
+        return None
+    near = far = 0.0
+    with torch.no_grad():
+        for name in names:
+            parts = zip(
+                _chunks(name, model[name]),
+                _chunks(name, winner[name]),
+                _chunks(name, base[name]),
+                strict=True,
+            )
+            for mine, theirs, root in parts:
+                left = mine.to(torch.float64)
+                to_winner = torch.nan_to_num(
+                    left - theirs.to(torch.float64), nan=0.0, posinf=0.0, neginf=0.0
+                )
+                to_base = torch.nan_to_num(
+                    left - root.to(torch.float64), nan=0.0, posinf=0.0, neginf=0.0
+                )
+                near += float(torch.sum(to_winner * to_winner))
+                far += float(torch.sum(to_base * to_base))
+    return math.sqrt(near), math.sqrt(far)
+
+
 def similarity(a: Sequence[float], b: Sequence[float]) -> float:
     if len(a) != len(b) or not a:
         return 0.0
