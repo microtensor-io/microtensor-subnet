@@ -38,6 +38,7 @@ validator = [
     "numpy>=1.26",
     "rapidfuzz>=3.6",
     "jsonschema>=4.21",
+    "latex2mathml==3.81.1",
 ]
 serving = [
     "websockets>=12.0",
@@ -135,6 +136,7 @@ module = [
     "asyncssh.*",
     "jsonschema.*",
     "rapidfuzz.*",
+    "latex2mathml.*",
 ]
 ignore_missing_imports = true
 
