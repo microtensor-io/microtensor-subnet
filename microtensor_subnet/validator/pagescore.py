@@ -8,8 +8,9 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from typing import Any, Final
+from typing import Any, Final, TypeAlias
 
+from latex2mathml.converter import convert_to_element
 from rapidfuzz import fuzz
 
 from microtensor_subnet.validator import docparse
@@ -21,6 +22,9 @@ CHART_RELATIVE: Final[float] = 0.02
 CHART_ABSOLUTE: Final[float] = 0.1
 CHECKBOX_MATCH: Final[float] = 90.0
 BOXES: Final[str] = "boxes"
+MATH_GROUPS: Final[frozenset[str]] = frozenset({"math", "mrow", "mstyle"})
+MATH_SPACES: Final[frozenset[str]] = frozenset({"mspace"})
+MathNode: TypeAlias = tuple[str, str, tuple["MathNode", ...]]
 COMPONENTS: Final[tuple[str, ...]] = (
     "text",
     "order",
@@ -413,6 +417,60 @@ def pairs_score(truth: Sequence[Table], mine: Sequence[str], pair: Any) -> float
     return 1.0 if any(shape(table) == wanted for table in mine) else 0.0
 
 
+def _math_tree(element: Any) -> MathNode | None:
+    tag = str(element.tag).rsplit("}", 1)[-1]
+    if tag in MATH_SPACES:
+        return None
+    children: list[MathNode] = []
+    for child in element:
+        found = _math_tree(child)
+        if found is None:
+            continue
+        if tag in MATH_GROUPS and found[0] == "mrow":
+            children.extend(found[2])
+        else:
+            children.append(found)
+    if tag in MATH_GROUPS:
+        return children[0] if len(children) == 1 else ("mrow", "", tuple(children))
+    return (tag, (element.text or "").strip(), tuple(children))
+
+
+def math_form(latex: str) -> MathNode | None:
+    try:
+        return _math_tree(convert_to_element(latex))
+    except Exception:
+        return None
+
+
+def math_score(truth: Sequence[str], output: Sequence[str]) -> float:
+    if not truth:
+        return 1.0
+    keys = [docparse.LATEX_NOISE.sub("", equation) for equation in output]
+    free = Counter(keys)
+    missed: list[str] = []
+    matched = 0
+    for equation in truth:
+        key = docparse.LATEX_NOISE.sub("", equation)
+        if free[key] > 0:
+            free[key] -= 1
+            matched += 1
+        else:
+            missed.append(equation)
+    if missed:
+        rest: list[str] = []
+        for equation, key in zip(output, keys, strict=True):
+            if free[key] > 0:
+                free[key] -= 1
+                rest.append(equation)
+        forms = Counter(form for form in map(math_form, rest) if form is not None)
+        for equation in missed:
+            form = math_form(equation)
+            if form is not None and forms[form] > 0:
+                forms[form] -= 1
+                matched += 1
+    return matched / len(truth)
+
+
 def _truth(label: Mapping[str, Any]) -> str:
     found = label.get("markdown")
     if not isinstance(found, str):
@@ -433,7 +491,7 @@ def score_page(output: Any, label: Mapping[str, Any], settings: Settings) -> Pag
         if "order" in wanted:
             found["order"] = docparse.order_score(truth.blocks, mine.text)
         if "math" in wanted and truth.equations:
-            found["math"] = docparse.equations_score(truth.equations, mine.equations)
+            found["math"] = math_score(truth.equations, mine.equations)
     if wanted & {"tables", "charts", "pairs"}:
         tables, charts, truth_tables, mine_tables = _table_checks(truth_md, raw, settings)
         found["tables"] = tables
