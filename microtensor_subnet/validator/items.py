@@ -24,7 +24,13 @@ from microtensor_subnet.core.items import (
 )
 from microtensor_subnet.validator.client import ServerClient, ServerError
 from microtensor_subnet.validator.collect import download
-from microtensor_subnet.validator.context import ADVERSARIAL, EpochItems, Reference, split_items
+from microtensor_subnet.validator.context import (
+    ADVERSARIAL,
+    SLM,
+    EpochItems,
+    Reference,
+    split_items,
+)
 
 log = logging.getLogger("microtensor_subnet.validator.items")
 
@@ -145,6 +151,7 @@ TEMPLATE_ATTEMPTS = 4
 TEMPLATE_PAUSE_SECONDS = 5.0
 TEMPLATE_FILES = ("main.py", "config.json", "requirements.txt")
 TEMPLATE_DIRS = ("harness", "escalation")
+NO_HARNESS = "reference-harness-none"
 
 
 def _git(clone: Path, *args: str) -> str:
@@ -210,6 +217,12 @@ def template_harness(task: str, cache_dir: Path) -> Path:
     return into
 
 
+def specialist_only(definition: Mapping[str, Any]) -> bool:
+    scoring = definition.get("scoring")
+    pools = scoring.get("pools") if isinstance(scoring, Mapping) else None
+    return isinstance(pools, list) and [str(pool) for pool in pools] == [SLM]
+
+
 def reference_components(
     trees: dict[str, Path], definition: dict[str, Any], cache_dir: Path, network: str = ""
 ) -> Reference:
@@ -224,6 +237,9 @@ def reference_components(
     except ParameterError as exc:
         raise ReleaseError(f"the reference slm has no readable weights: {exc}") from exc
     harness = trees.get("harness")
+    if harness is None and specialist_only(definition):
+        harness = cache_dir / NO_HARNESS
+        harness.mkdir(parents=True, exist_ok=True)
     if harness is None and network == TESTNET:
         harness = template_harness(str(definition.get("task") or ""), cache_dir)
     if harness is None:
