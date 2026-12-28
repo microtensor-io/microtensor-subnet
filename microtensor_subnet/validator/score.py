@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -28,6 +28,7 @@ COST_WEIGHT: Final[float] = 0.7
 LATENCY_WEIGHT: Final[float] = 0.3
 GAIN_CAP: Final[float] = math.log(10)
 MIN_ITEMS: Final[int] = 400
+MEAN_FORM: Final[str] = "mean"
 DIGITS: Final[int] = 6
 WEIGHT_KEYS: Final[dict[str, str]] = {
     "ttft": "ttft",
@@ -55,6 +56,7 @@ class Rules:
     burn_empty_pools: bool = False
     min_items: int = MIN_ITEMS
     pool_min_items: Mapping[str, int] = field(default_factory=dict)
+    mean: bool = False
 
     def minimum(self, pool: str) -> int:
         return int(self.pool_min_items.get(pool, self.min_items))
@@ -82,12 +84,14 @@ class Rules:
         applies = edge.get("applies", True) is not False
         minimum = block.get("min_items")
         per_pool = {str(k): int(v) for k, v in _mapping(minimum).items()}
+        mean = _mapping(block.get("bound")).get("form") == MEAN_FORM
+        spread = 0.0 if mean and not efficiency else EFFICIENCY_RANGE
         return cls(
             wilson_z=float(block.get("wilson_z") or Z_ONE_SIDED_95),
             twin_tolerance=float(twin.get("tolerance", TWIN_TOLERANCE)),
             twin_slope=float(twin.get("slope") or 0.0),
             efficiency_form=str(efficiency.get("form") or "log"),
-            efficiency_range=float(efficiency.get("range", EFFICIENCY_RANGE)),
+            efficiency_range=float(efficiency.get("range", spread)),
             efficiency_weights=weights,
             edge_per_group=float(edge.get("per_group") or 0.0) if applies else 0.0,
             edge_max=float(edge.get("max") or 0.0) if applies else 0.0,
@@ -99,6 +103,7 @@ class Rules:
             burn_empty_pools=block.get("empty_pools") == "burn",
             min_items=MIN_ITEMS if per_pool or not minimum else int(minimum),
             pool_min_items=per_pool,
+            mean=mean,
         )
 
 
@@ -172,10 +177,14 @@ def _outcomes(runs: Sequence[Any]) -> tuple[list[float], list[str]]:
     return [1.0 if r.success else 0.0 for r in runs], [r.family for r in runs]
 
 
-def beats_lb(run: SlmRun, other: SlmRun) -> float:
+def _point(run: Any, mean: bool) -> float:
+    return float(run.metric) if mean else float(bool(run.success))
+
+
+def beats_lb(run: SlmRun, other: SlmRun, *, mean: bool = False) -> float:
     by_item = {r.item_id: r for r in other.runs}
-    theirs = [1.0 if by_item[r.item_id].success else 0.0 for r in run.runs if r.item_id in by_item]
-    mine = [1.0 if r.success else 0.0 for r in run.runs if r.item_id in by_item]
+    theirs = [_point(by_item[r.item_id], mean) for r in run.runs if r.item_id in by_item]
+    mine = [_point(r, mean) for r in run.runs if r.item_id in by_item]
     families = [r.family for r in run.runs if r.item_id in by_item]
     return paired_lb(mine, theirs, families).lower_bound if theirs else 0.0
 
@@ -192,26 +201,24 @@ def slm_score(
     envelope_ok: bool = True,
     edge_groups: int = 0,
     max_tokens: int = 0,
+    looped: Callable[[Any], bool] = compress.looped,
 ) -> PoolScore:
     chosen = rules or Rules()
     n = len(run.runs)
     capped = sum(1 for r in run.runs if max_tokens and r.completion_tokens >= max_tokens)
-    loops = sum(1 for r in run.runs if compress.looped(r.output))
+    loops = sum(1 for r in run.runs if looped(r.output))
     successes = sum(1 for r in run.runs if r.success)
     lower = wilson_lb(successes, n, chosen.wilson_z)
     twin_gap, factor = twin_factor(run, chosen)
     eff = efficiency(run, reference, chosen)
     bonus = min(chosen.edge_max, chosen.edge_per_group * edge_groups)
     passed = gate_ok and provenance_ok and envelope_ok
-    score = lower * factor * (1 + chosen.efficiency_range * eff + bonus) if passed else 0.0
+    earned = run.mean_score if chosen.mean else lower
+    score = earned * factor * (1 + chosen.efficiency_range * eff + bonus) if passed else 0.0
     score = chosen.bound(score)
     _, families = _outcomes(run.runs)
-    by_item = {r.item_id: r for r in reference.runs}
-    paired = [1.0 if by_item[r.item_id].success else 0.0 for r in run.runs if r.item_id in by_item]
-    aligned = [1.0 if r.success else 0.0 for r in run.runs if r.item_id in by_item]
-    aligned_families = [r.family for r in run.runs if r.item_id in by_item]
-    versus_reference = paired_lb(aligned, paired, aligned_families).lower_bound if paired else 0.0
-    beats_base = beats_lb(run, base) if base is not None else None
+    versus_reference = beats_lb(run, reference, mean=chosen.mean)
+    beats_base = beats_lb(run, base, mean=chosen.mean) if base is not None else None
     eligible = passed and n >= min_items and versus_reference > 0
     return PoolScore(
         pool=pools.SLM,
@@ -237,6 +244,7 @@ def slm_score(
             "envelope": envelope_ok,
             "families": len(set(families)),
             "passed": successes,
+            "mean_item_score": round(run.mean_score, DIGITS),
             "cap_rate": round(capped / n, DIGITS) if n else 0.0,
             "loop_rate": round(loops / n, DIGITS) if n else 0.0,
         },
