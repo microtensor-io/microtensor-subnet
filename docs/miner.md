@@ -33,7 +33,9 @@ Dry load the model the way the mirror and the runner will:
 mt check-model --slm ./slm_repo --profile P1 --arena ctx_compress
 ```
 
-It prints `ok` or one of `config: <reason>`, `tokenizer: <reason>`, `weights: <reason>`, `format: <reason>`, `size: <reason>`, plus the parameter count and the `weights_sha256` the manifest will carry. A model that fails here is excluded by the mirror at Freeze 1.
+It prints `ok` or one of `config: <reason>`, `tokenizer: <reason>`, `weights: <reason>`, `format: <reason>`, `size: <reason>`, `architecture: <reason>`, plus the parameter count and the `weights_sha256` the manifest will carry. A model that fails here is excluded by the mirror at Freeze 1.
+
+With `--arena` it also compares your model with the arena's base, the same way the mirror does. It reads only the base's config and tensor list, not its weights. Every shared field of `config.json` must match, `text_config` and `vision_config` included; fields that only a newer library adds when saving are ignored. Every tensor name and shape must match too. Some library versions drop the base's `mtp.*` tensors when they save; copy them back from the base if the check says they are missing.
 
 Write the manifest with the profile. The runner image digest is read from the arena definition:
 

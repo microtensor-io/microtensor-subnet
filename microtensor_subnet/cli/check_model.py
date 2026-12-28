@@ -8,13 +8,16 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from microtensor_subnet.artifact import base as base_model
 from microtensor_subnet.artifact import contract
+from microtensor_subnet.artifact.params import safetensors_in
 from microtensor_subnet.cli.common import add_common_arguments, fail
 from microtensor_subnet.core.constants import PUBLIC_SERVER_URL
 from microtensor_subnet.core.profiles import PROFILES
 from microtensor_subnet.validator import preflight
 
 TIMEOUT_SECONDS = 20
+ARCHITECTURE = "architecture"
 
 
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -52,6 +55,7 @@ def run(args: argparse.Namespace) -> int:
     bounds: tuple[int, int] | None = (int(args.min_parameters), int(args.max_parameters))
     max_len = int(args.max_len)
     formats: tuple[str, ...] = ()
+    definition: dict[str, Any] = {}
     if args.arena:
         try:
             definition = _definition(args.server, args.arena)
@@ -63,6 +67,16 @@ def run(args: argparse.Namespace) -> int:
     found = preflight.check(
         args.slm, profile=args.profile, bounds=bounds, max_len=max_len, formats=formats
     )
+    weights = safetensors_in(args.slm) if found.ok and definition else []
+    pinned = base_model.reference_of(definition) if weights else None
+    if pinned is not None:
+        try:
+            base = base_model.fetch(*pinned)
+            differs = base_model.problem(args.slm, weights, base, formats)
+        except (base_model.BaseUnavailable, OSError, ValueError) as exc:
+            return fail(f"the model could not be compared with the base: {exc}")
+        if differs:
+            found.stage, found.reason = ARCHITECTURE, differs
     if args.json:
         print(
             json.dumps(
