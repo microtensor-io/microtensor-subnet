@@ -44,6 +44,10 @@ class SlmRun:
         return sum(1 for r in self.runs if r.success) / len(self.runs) if self.runs else 0.0
 
     @property
+    def mean_score(self) -> float:
+        return sum(float(r.metric) for r in self.runs) / len(self.runs) if self.runs else 0.0
+
+    @property
     def twin_rate(self) -> float:
         return sum(1 for r in self.twins if r.success) / len(self.twins) if self.twins else 0.0
 

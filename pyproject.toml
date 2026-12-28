@@ -39,6 +39,8 @@ validator = [
     "rapidfuzz>=3.6",
     "jsonschema>=4.21",
     "latex2mathml==3.81.1",
+    "llama-extract-bench @ https://github.com/run-llama/ExtractBench/archive/86887befc9dc53f57214b845c95f8e1c18afd724.zip ; python_version >= '3.12'",
+    "parse-bench==2.4.0 ; python_version >= '3.12'",
 ]
 serving = [
     "websockets>=12.0",
@@ -137,6 +139,7 @@ module = [
     "jsonschema.*",
     "rapidfuzz.*",
     "latex2mathml.*",
+    "extract_bench.*",
 ]
 ignore_missing_imports = true
 

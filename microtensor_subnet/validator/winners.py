@@ -9,6 +9,7 @@ from microtensor_subnet.core.reports import PoolScore
 
 DERIVED_RATIO: Final[float] = 0.5
 DIGITS: Final[int] = 6
+COPIES: Final[str] = "copies"
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +19,7 @@ class PastWinner:
     margin: float
     headroom_share: float
     derived_ratio: float
+    role: str = ""
 
     @property
     def label(self) -> str:
@@ -49,6 +51,7 @@ def past_winner(definition: Mapping[str, Any]) -> PastWinner | None:
         margin=_positive(champion.get("margin")),
         headroom_share=_positive(champion.get("headroom_share")),
         derived_ratio=_positive(copying.get("derived_distance_ratio")) or DERIVED_RATIO,
+        role=str(champion.get("role") or ""),
     )
 
 

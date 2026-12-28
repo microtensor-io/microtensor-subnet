@@ -39,6 +39,7 @@ from microtensor_subnet.validator import (
     collect,
     compress,
     duplicates,
+    extract,
     items,
     progress,
     provenance,
@@ -297,6 +298,8 @@ def cached_bases(config: EpochConfig, context: EpochContext) -> dict[str, Path]:
     winner = winners.past_winner(context.definition)
     if winner is not None and winner.revision:
         pins.setdefault(winner.model, winner.revision)
+        if winner.role == winners.COPIES and winner.model not in allowed:
+            allowed.append(winner.model)
     for base in allowed:
         try:
             found[base] = collect.download(base, pins.get(base) or "main", config.cache_dir)
@@ -1819,8 +1822,11 @@ def past_winner_gate(runner: MinerModeRunner, record: MinerRecord, held: PoolSco
     if outcome.slm is None:
         return held
     run = past_winner_run(runner, winner)
-    beats = score.beats_lb(outcome.slm, run) if run is not None else None
-    return winners.gate(held, winner, beats, run.pass_rate if run is not None else 0.0)
+    if run is None:
+        return winners.gate(held, winner, None, 0.0)
+    mean = score.Rules.from_definition(runner.context.definition).mean
+    beats = score.beats_lb(outcome.slm, run, mean=mean)
+    return winners.gate(held, winner, beats, run.mean_score if mean else run.pass_rate)
 
 
 def baseline_results(runner: MinerModeRunner, hotkey: str) -> Results | None:
@@ -1955,6 +1961,9 @@ def miner_mode_scores(runner: MinerModeRunner, record: MinerRecord) -> list[Pool
                 rules=rules,
                 envelope_ok=envelope_ok,
                 max_tokens=runner.context.max_tokens,
+                looped=(
+                    extract.looped if runner.context.grader == extract.GRADER else compress.looped
+                ),
             )
         )
         found[SLM] = past_winner_gate(runner, record, found[SLM])
@@ -2615,6 +2624,17 @@ def save_miner_mode_record(runner: MinerModeRunner, record: MinerRecord) -> None
         log.warning("%s record not written: %s", record.hotkey, exc)
 
 
+def require_references(context: EpochContext) -> None:
+    if context.grader != extract.GRADER:
+        return
+    if not extract.available():
+        raise EpochError("the ExtractBench scoring package is not installed; update the validator")
+    try:
+        extract.require_references(transcripts.items_by_id(context).values())
+    except extract.ReferenceMissing as exc:
+        raise EpochError(f"grading stopped: {exc}") from exc
+
+
 def run_miner_mode_epoch(
     config: EpochConfig, *, chain: Any, wallet: Any, epoch_index: int, docker: Docker | None = None
 ) -> Outcome:
@@ -2626,6 +2646,7 @@ def run_miner_mode_epoch(
     )
     if not miner_mode_definition(context.definition):
         raise EpochError(f"arena {config.arena_id} is not in miner evaluation mode")
+    require_references(context)
     reporter = progress.Reporter(
         client, config.arena_id, context.epoch_index, enabled=not config.dry_run
     )
