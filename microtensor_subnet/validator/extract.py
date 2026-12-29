@@ -5,6 +5,7 @@ import importlib.util
 import json
 import logging
 import math
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -27,6 +28,7 @@ VALUE_F1: Final[str] = "extract_unified_value_f1"
 GROUNDED_F1: Final[str] = "extract_unified_grounded_f1"
 CACHE_LIMIT: Final[int] = 8192
 NAMED_ITEMS: Final[int] = 20
+FENCED: Final[re.Pattern[str]] = re.compile(r"\s*```[A-Za-z]*\s*\n(.*)\n\s*```\s*", re.DOTALL)
 
 
 class ReferenceMissing(ValueError):
@@ -158,6 +160,11 @@ def parse_reply(output: Any, schema: Mapping[str, Any]) -> Reply:
     if problem:
         return Reply(reason=f"does not fit the schema: {problem}")
     return Reply(output=values, citations=_citations(citations))
+
+
+def unfenced(output: Any) -> Any:
+    found = FENCED.fullmatch(output) if isinstance(output, str) else None
+    return found.group(1) if found else output
 
 
 def looped(output: Any, completion_tokens: int = 0, cap: int = 0) -> bool:

@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Final
 
 from microtensor_subnet.scoring.metrics import (
+    REFERENCE,
     Evidence,
     Metric,
     MetricError,
@@ -20,7 +21,9 @@ PART: Final[Param] = Param("text", default="slm")
 Z: Final[Param] = Param("number", default=Z_ONE_SIDED_95)
 
 
-def _pages(evidence: Evidence, params: Mapping[str, Any]) -> list[extract.PageScore]:
+def _pages(
+    evidence: Evidence, params: Mapping[str, Any], unfenced: bool = False
+) -> list[extract.PageScore]:
     items = evidence.tool("items")
     grading = evidence.tools.get("grading")
     found: list[extract.PageScore] = []
@@ -28,7 +31,8 @@ def _pages(evidence: Evidence, params: Mapping[str, Any]) -> list[extract.PageSc
         item = items.get(str(run.item_id))
         if item is None:
             raise MetricError(f"item {run.item_id} has no label")
-        found.append(extract.page_score(run.output, item.label or {}, item.task or {}, grading))
+        output = extract.unfenced(run.output) if unfenced else run.output
+        found.append(extract.page_score(output, item.label or {}, item.task or {}, grading))
     return found
 
 
@@ -49,7 +53,7 @@ def _looped(evidence: Evidence, params: Mapping[str, Any]) -> float:
 
 
 def _unsupported(evidence: Evidence, params: Mapping[str, Any]) -> float:
-    found = _pages(evidence, params)
+    found = _pages(evidence, params, unfenced=bool(evidence.tools.get(REFERENCE)))
     filled = sum(page.filled for page in found)
     return sum(page.unsupported for page in found) / filled if filled else 0.0
 
