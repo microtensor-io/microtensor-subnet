@@ -14,6 +14,7 @@ KINDS: Final[dict[str, tuple[type, ...]]] = {
     "text": (str,),
     "flag": (bool,),
 }
+REFERENCE: Final[str] = "reference"
 PROVIDERS: Final[tuple[str, ...]] = (
     "microtensor_subnet.scoring.standard",
     "microtensor_subnet.validator.compress_metrics",

@@ -329,7 +329,9 @@ def _evaluate(rule: Rule, evidence: metrics.Evidence) -> Check:
         if not any(keep.values()):
             return Check(rule, False, reason="no items in common with the baseline")
         held = metrics.Evidence(submission.only(keep), None, evidence.earlier, evidence.tools)
-        theirs = metrics.Evidence(baseline.only(keep), tools=evidence.tools)
+        theirs = metrics.Evidence(
+            baseline.only(keep), tools={**evidence.tools, metrics.REFERENCE: True}
+        )
         measured = round(metric.value(held, rule.params), DIGITS)
         reference = round(metric.value(theirs, rule.params), DIGITS)
         items = _items(held.subject, part)
