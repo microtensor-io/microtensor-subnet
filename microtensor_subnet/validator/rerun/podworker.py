@@ -53,7 +53,10 @@ USER_AGENT: Final[str] = "microtensor-pod"
 HEX64: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
 NAME: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
 REPO: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
-ENV_KEYS: Final[re.Pattern[str]] = re.compile(r"^(VLLM_|HF_HUB_|CUDA_VISIBLE)[A-Z0-9_]*$")
+ENV_KEYS: Final[re.Pattern[str]] = re.compile(
+    r"^((VLLM_|HF_HUB_|CUDA_VISIBLE)[A-Z0-9_]*|PYTHONHASHSEED)$"
+)
+ENGINE_CACHE: Final[str] = "engine-cache"
 SYSTEM_DIR: Final[Path] = Path("/opt/system")
 
 
@@ -468,6 +471,7 @@ class Pod:
         env = {
             str(k): str(v) for k, v in dict(body.get("env") or {}).items() if ENV_KEYS.match(str(k))
         }
+        env.setdefault("VLLM_CACHE_ROOT", str(self.home / ENGINE_CACHE))
         command = shlex.split(os.environ.get("MT_POD_ENGINE", "vllm serve"))
         self.stop_engine()
         with self.lock:
