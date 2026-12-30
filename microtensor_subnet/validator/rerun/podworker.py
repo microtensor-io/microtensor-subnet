@@ -54,7 +54,7 @@ HEX64: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
 NAME: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
 REPO: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 ENV_KEYS: Final[re.Pattern[str]] = re.compile(
-    r"^((VLLM_|HF_HUB_|CUDA_VISIBLE)[A-Z0-9_]*|PYTHONHASHSEED|TORCHINDUCTOR_DETERMINISTIC)$"
+    r"^((VLLM_|HF_HUB_|CUDA_VISIBLE)[A-Z0-9_]*|PYTHONHASHSEED|TORCH_COMPILE_DISABLE)$"
 )
 ENGINE_CACHE: Final[str] = "engine-cache"
 SYSTEM_DIR: Final[Path] = Path("/opt/system")
