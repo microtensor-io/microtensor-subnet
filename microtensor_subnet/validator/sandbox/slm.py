@@ -282,7 +282,13 @@ def engine_command(
 
 
 def engine_env(profile: str) -> dict[str, str]:
-    env = {"HF_HUB_OFFLINE": "1", "VLLM_NO_USAGE_STATS": "1", "PYTHONHASHSEED": "0"}
+    env = {
+        "HF_HUB_OFFLINE": "1",
+        "VLLM_NO_USAGE_STATS": "1",
+        "PYTHONHASHSEED": "0",
+        "TORCHINDUCTOR_DETERMINISTIC": "1",
+        "VLLM_TRITON_FORCE_FIRST_CONFIG": "1",
+    }
     if profiles.batch_invariant(profile):
         env[BATCH_INVARIANT_ENV] = "1"
     return env
