@@ -286,7 +286,7 @@ def engine_env(profile: str) -> dict[str, str]:
         "HF_HUB_OFFLINE": "1",
         "VLLM_NO_USAGE_STATS": "1",
         "PYTHONHASHSEED": "0",
-        "TORCHINDUCTOR_DETERMINISTIC": "1",
+        "TORCH_COMPILE_DISABLE": "1",
         "VLLM_TRITON_FORCE_FIRST_CONFIG": "1",
     }
     if profiles.batch_invariant(profile):
