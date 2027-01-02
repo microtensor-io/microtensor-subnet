@@ -21,9 +21,10 @@ import httpx
 
 from microtensor_subnet.artifact import contract
 from microtensor_subnet.artifact.validate import bare_hex, weights_sha256
+from microtensor_subnet.core import vision
 from microtensor_subnet.core.hashing import digest_file
 from microtensor_subnet.serving import gpus
-from microtensor_subnet.serving.host.answer import ROUTE_MODEL, Held, answer
+from microtensor_subnet.serving.host.answer import Held, answer, answers_directly, seconds_for
 from microtensor_subnet.validator.sandbox import (
     GATEWAY_PORT,
     MAIN_PORT,
@@ -55,7 +56,7 @@ SHIM_PORT: Final[int] = 8800
 SESSION_KEY: Final[str] = "shim"
 READY_SECONDS: Final[float] = 1800.0
 REQUEST_SECONDS: Final[float] = 120.0
-MAX_BODY: Final[int] = 8 * 1024 * 1024
+MAX_BODY: Final[int] = 32 * 1024 * 1024
 RUN_PATH: Final[str] = "/v1/run"
 CHAT_PATH: Final[str] = "/v1/chat/completions"
 HEALTH_PATH: Final[str] = "/health"
@@ -151,6 +152,7 @@ def engine_argv(
         max_seqs=int(build.get("max_seqs") or max(DEFAULT_MAX_SEQS, workers)),
         dtype=str(build.get("dtype") or ""),
         prefix_caching=False,
+        images_per_call=vision.images_per_call(build),
     )
 
 
@@ -236,6 +238,7 @@ def entry_of(build: Mapping[str, Any]) -> dict[str, Any]:
         "model": str(build.get("model") or f"mt/{build.get('arena', '')}"),
         "artifact_digest": str(build.get("artifact_digest") or build.get("artifact_sha") or ""),
         "arena": str(build.get("arena") or ""),
+        "modality": vision.modality_of(build),
         "slm_prompt": str(build.get("slm_prompt") or os.environ.get("MT_SLM_PROMPT", "")),
         "grader": str(build.get("grader") or os.environ.get("MT_GRADER", "")),
         "route": os.environ.get(ROUTE_ENV) or str(build.get("route") or ""),
@@ -295,7 +298,7 @@ class Shim:
             router_url=router_url,
             desk=None,
         )
-        if entry.get("route") != ROUTE_MODEL:
+        if not answers_directly(entry):
             self.services.attach(key, session)
             base = start_gateway(self.services.port, key, GATEWAY_PORT + index)
             self.harnesses.append(spawn_harness(self.root, base, MAIN_PORT + index))
@@ -332,7 +335,7 @@ class Shim:
         with self.metrics.lock:
             self.metrics.in_flight += 1
         try:
-            found = answer(worker, request, timeout=self.request_seconds)
+            found = answer(worker, request, timeout=seconds_for(worker.entry, self.request_seconds))
         finally:
             self.idle.put(worker)
             elapsed = (time.perf_counter() - started) * 1000

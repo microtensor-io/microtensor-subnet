@@ -218,6 +218,8 @@ class SandboxHost:
         network: str,
         config: dict[str, Any],
         limits: Limits,
+        images_per_call: int = 0,
+        max_seqs: int = SLM_MAX_SEQS,
     ) -> str:
         name = f"mt-slm-{key}"
         max_len = limits.max_model_len or int((config.get("slm") or {}).get("max_context") or 8192)
@@ -241,7 +243,8 @@ class SandboxHost:
                     max_model_len=max_len,
                     memory_share=share,
                     quantization=self.quantised.get(model_dir, ""),
-                    max_seqs=SLM_MAX_SEQS,
+                    max_seqs=max_seqs,
+                    images_per_call=images_per_call,
                 ),
                 env={"HF_HUB_OFFLINE": "1", "VLLM_NO_USAGE_STATS": "1"},
                 volumes=mount.volumes,
@@ -368,6 +371,9 @@ class SandboxHost:
         databases: Mapping[str, bytes] | None = None,
         item_databases: Mapping[str, Sequence[str]] | None = None,
         limits: Limits | None = None,
+        model_only: bool = False,
+        images_per_call: int = 0,
+        max_seqs: int = SLM_MAX_SEQS,
     ) -> Sandbox:
         chosen = limits or Limits()
         key = secrets.token_hex(4)
@@ -376,15 +382,19 @@ class SandboxHost:
         slm_name = gateway_name = main_name = ""
         router: subprocess.Popen[bytes] | None = None
         try:
-            slm_name = self._slm_container(key, slm_dir, gpu, network, config, chosen)
+            slm_name = self._slm_container(
+                key, slm_dir, gpu, network, config, chosen, images_per_call, max_seqs
+            )
             slm_ip = self.docker.address(slm_name, network)
             router_port = ROUTER_PORT_BASE + slot
             router_url = ""
             if router_dir is not None:
                 router = self._router_process(key, router_dir, router_port, config, gpu, chosen)
                 router_url = f"http://{self.host_ip}:{router_port}"
-            gateway_name = self._gateway_container(key, network)
-            gateway_ip = self.docker.address(gateway_name, network)
+            gateway_ip = main_url = ""
+            if not model_only:
+                gateway_name = self._gateway_container(key, network)
+                gateway_ip = self.docker.address(gateway_name, network)
             session = ArtifactSession(
                 sample_database=sample_database,
                 fault_plan=fault_plan,
@@ -400,10 +410,11 @@ class SandboxHost:
             self._wait_slm(slm_name, session.slm_url)
             if router is not None:
                 self._wait_router(router, router_url)
-            main_name = self._main_container(key, artifact_dir, network, gateway_ip)
-            main_ip = self.docker.address(main_name, network)
-            main_url = f"http://{main_ip}:{MAIN_PORT}"
-            self._wait_main(main_name, main_url)
+            if not model_only:
+                main_name = self._main_container(key, artifact_dir, network, gateway_ip)
+                main_ip = self.docker.address(main_name, network)
+                main_url = f"http://{main_ip}:{MAIN_PORT}"
+                self._wait_main(main_name, main_url)
         except Exception:
             self._teardown(key, network, slm_name, gateway_name, main_name, router)
             raise
@@ -487,7 +498,7 @@ class SandboxHost:
         self.docker.remove_network(network)
 
     def close(self, sandbox: Sandbox) -> dict[str, Any]:
-        usage = self.docker.usage(sandbox.main_container)
+        usage = self.docker.usage(sandbox.main_container) if sandbox.main_container else {}
         self._teardown(
             sandbox.key,
             sandbox.network,

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from microtensor_subnet.artifact import contract
+from microtensor_subnet.core import vision
 from microtensor_subnet.validator import grade
 from microtensor_subnet.validator.context import render_prompt
 from microtensor_subnet.validator.pools import router as router_pool
@@ -18,6 +19,8 @@ from microtensor_subnet.validator.sandbox.slm import SlmClient, SlmError
 DEFAULT_FLOOR = 0.9
 ROUTE_MODEL: Final[str] = "model"
 MODEL_SEED: Final[int] = 0
+PAGE_SECONDS: Final[float] = 300.0
+IMAGE_FIELDS: Final[frozenset[str]] = frozenset({"image", "pages"})
 
 
 @dataclass(slots=True)
@@ -51,6 +54,14 @@ def _probability(held: Held, task: Mapping[str, Any], found: Any) -> float:
     return probability
 
 
+def answers_directly(entry: Mapping[str, Any]) -> bool:
+    return str(entry.get("route") or "") == ROUTE_MODEL
+
+
+def seconds_for(entry: Mapping[str, Any], seconds: float) -> float:
+    return max(seconds, PAGE_SECONDS) if vision.is_vision(entry) else seconds
+
+
 def answer_from_model(
     held: Held,
     request: Mapping[str, Any],
@@ -62,7 +73,11 @@ def answer_from_model(
     entry = held.entry
     limit = int(entry.get("max_output") or 0)
     asked = int(request.get("max_tokens") or 0) or limit
-    prompt = render_prompt(str(entry.get("slm_prompt") or ""), task)
+    words = {key: value for key, value in task.items() if key not in IMAGE_FIELDS}
+    prompt = render_prompt(
+        str(entry.get("slm_prompt") or ""), words if vision.is_vision(entry) else task
+    )
+    images = vision.task_images(task) if vision.marks(prompt) else []
     if on_first is not None:
         on_first()
     started = time.perf_counter()
@@ -72,6 +87,7 @@ def answer_from_model(
             max_tokens=min(asked, limit) if limit else asked,
             stop=tuple(str(token) for token in entry.get("stop") or ()),
             seed=MODEL_SEED,
+            images=images,
         )
     except SlmError as exc:
         return {"error": f"model: {exc}"}
@@ -98,7 +114,7 @@ def answer(
 ) -> dict[str, Any]:
     raw = request.get("task")
     task: dict[str, Any] = dict(raw) if isinstance(raw, Mapping) else {}
-    if str(held.entry.get("route") or "") == ROUTE_MODEL:
+    if answers_directly(held.entry):
         return answer_from_model(held, request, task, timeout=timeout, on_first=on_first)
     floor = float(request.get("floor") or DEFAULT_FLOOR)
     correlation = str(request.get("correlation") or secrets.token_hex(6))

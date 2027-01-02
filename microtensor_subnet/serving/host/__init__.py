@@ -13,11 +13,17 @@ from typing import Any, Final
 
 import httpx
 
+from microtensor_subnet.core import vision
 from microtensor_subnet.core.constants import RELEASE_VERSION
 from microtensor_subnet.core.hashing import DIGEST_PREFIX
 from microtensor_subnet.serving import gpus, plan, update, wire
 from microtensor_subnet.serving.engines import BACKENDS, EngineError
-from microtensor_subnet.serving.host.answer import Held, answer
+from microtensor_subnet.serving.host.answer import (
+    Held,
+    answer,
+    answers_directly,
+    seconds_for,
+)
 from microtensor_subnet.serving.host.config import HostConfig
 from microtensor_subnet.serving.host.fetch import (
     Fetched,
@@ -45,7 +51,13 @@ from microtensor_subnet.serving.host.plain import (
 from microtensor_subnet.serving.host.plain import chat as chat_model
 from microtensor_subnet.serving.tokens import TokenError
 from microtensor_subnet.serving.wire import protocol
-from microtensor_subnet.validator.sandbox import Limits, SandboxError, SandboxHost, host_ip
+from microtensor_subnet.validator.sandbox import (
+    SLM_MAX_SEQS,
+    Limits,
+    SandboxError,
+    SandboxHost,
+    host_ip,
+)
 from microtensor_subnet.validator.sandbox.docker import Docker, DockerError
 from microtensor_subnet.validator.sandbox.services import Services
 from microtensor_subnet.validator.sandbox.slm import memory_share_for
@@ -348,6 +360,9 @@ class ServingHost:
             databases={},
             item_databases={},
             limits=limits_of(entry),
+            model_only=answers_directly(entry),
+            images_per_call=vision.images_per_call(entry),
+            max_seqs=max(SLM_MAX_SEQS, self.config.max_concurrency),
         )
         self.held[holding.gpu] = Held(
             model=holding.model,
@@ -438,11 +453,18 @@ class ServingHost:
         device = self.device_of(gpu)
         image = self.images_held.get(device)
         if image is not None and image.model == model:
-            return answer_image(image, request, timeout=self.config.request_seconds)
+            return answer_image(
+                image, request, timeout=seconds_for(image.entry, self.config.request_seconds)
+            )
         held = self.held.get(device)
         if held is None or held.model != model:
             return {"error": "this operator does not hold that system on that gpu"}
-        return answer(held, request, timeout=self.config.request_seconds, on_first=on_first)
+        return answer(
+            held,
+            request,
+            timeout=seconds_for(held.entry, self.config.request_seconds),
+            on_first=on_first,
+        )
 
     async def chat(
         self, gpu: str, model: str, request: Mapping[str, Any], on_chunk: wire.OnChunk
@@ -489,7 +511,11 @@ class ServingHost:
                 model=held.model,
                 artifact_digest=held.artifact_digest,
                 gpu=self.card(gpu).id,
-                concurrency=1,
+                concurrency=(
+                    self.config.max_concurrency or DEFAULT_CONCURRENCY
+                    if answers_directly(held.entry)
+                    else 1
+                ),
             )
             for gpu, held in self.held.items()
         ]
